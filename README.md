@@ -174,3 +174,9 @@ To enable full SMB2/SMB3 browsing when `libsmb2` is not installed system-wide:
 ```sh
 cmake -S . -B build -DKITFS_FETCH_LIBSMB2=ON
 ```
+
+---
+
+## License
+
+KitFS is licensed under the [MIT License](LICENSE).
