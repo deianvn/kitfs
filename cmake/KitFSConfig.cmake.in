@@ -1,0 +1,13 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if(@KITFS_HAS_CURL@)
+    find_dependency(CURL)
+endif()
+if(@KITFS_BUILD_UI@)
+    find_dependency(Kit2D 0.7 CONFIG)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/KitFSTargets.cmake")
+check_required_components(KitFS)
