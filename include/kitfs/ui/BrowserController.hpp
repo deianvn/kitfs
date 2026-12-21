@@ -12,11 +12,13 @@
 #include <unordered_set>
 #include <vector>
 
+#include "kitfs/Archive.hpp"
 #include "kitfs/Discovery.hpp"
 #include "kitfs/FileSystem.hpp"
 #include "kitfs/Resource.hpp"
 #include "kitfs/Types.hpp"
 #include "kitfs/Uri.hpp"
+#include "BrowserOptions.hpp"
 
 namespace kitfs::ui {
 
@@ -41,7 +43,13 @@ namespace kitfs::ui {
         Select = 3,
         Favourite = 4,
         CopyPath = 5,
-        Count = 6
+        Extract = 6,
+        ExtractAutoSubfolder = 7,
+        OpenWith = 8,
+        Run = 9,
+        CreateZip = 10,
+        Count = 11,
+        Custom = 1024 // Registered custom actions occupy Custom + their index.
     };
 
     struct ContextMenuActionItem {
@@ -63,7 +71,9 @@ namespace kitfs::ui {
         OpeningFolder,
         CheckingConflicts,
         Copying,
-        Moving
+        Moving,
+        Extracting,
+        CreatingArchive
     };
 
     struct BusyDialogState {
@@ -189,6 +199,11 @@ namespace kitfs::ui {
         // whether it is backed by Local, WebDAV, FTP, or SMB.
         std::function<void(Resource)> onOpenFile;
 
+        // Optional: invoked when the user chooses "Open With" from the Actions menu (TV Rail or
+        // Phone long-press sheet) on a file. When set, ActionKind::OpenWith appears automatically
+        // in the Actions menu for files so the host app can present an app chooser.
+        std::function<void(Resource)> onOpenWith;
+
         // Invoked in SelectDirectory mode (or when selectTargetDirectory() is triggered).
         // The host app receives a protocol-agnostic kitfs::Resource representing the chosen folder.
         std::function<void(Resource)> onSelectDirectory;
@@ -209,6 +224,10 @@ namespace kitfs::ui {
 
         // Optional notification whenever the active directory changes.
         std::function<void(const Uri&)> onDirectoryChanged;
+
+        // Platform launch/install integration. Shown only for explicitly supported files.
+        std::function<void(Resource)> onRun;
+        std::function<bool(const Resource&)> canRun;
     };
 
     // Pure-logic TV-first file browser & file editor controller.
@@ -222,13 +241,21 @@ namespace kitfs::ui {
     // - Automatically prompts for credentials and reconnects whenever a remote resource requires auth.
     class BrowserController {
     public:
-        explicit BrowserController(FileSystem& fileSystem);
+        explicit BrowserController(FileSystem& fileSystem, BrowserOptions options = {});
         ~BrowserController();
 
         BrowserController(const BrowserController&) = delete;
         BrowserController& operator=(const BrowserController&) = delete;
 
         void setCallbacks(BrowserCallbacks callbacks);
+        void setActions(Actions actions);
+        Actions actions() const noexcept { return options.actions; }
+        void setFileFilter(FileFilter filter);
+        const FileFilter& fileFilter() const noexcept { return options.filter; }
+        void setCustomActions(std::vector<CustomAction> actions);
+        const std::vector<CustomAction>& customActions() const noexcept { return options.customActions; }
+        bool activateCustomAction(std::string_view id);
+        std::string_view actionText(ActionKind action) const noexcept;
         void setMode(BrowserMode mode);
         BrowserMode mode() const noexcept { return browserMode; }
         void setHeaderTitle(std::string title);
@@ -263,6 +290,9 @@ namespace kitfs::ui {
 
         // Main TV/Gamepad/Keyboard command dispatch
         void handleCommand(NavCommand cmd);
+        // Host loops send the initial press as a command, then refresh live held
+        // state each frame. Zero stops repeats immediately; no OS repeat queue.
+        void setNavigationHeld(int direction); // -1 Up, +1 Down, 0 released
 
         // Mouse / Touch convenience helpers
         void focusFileRow(int index);
@@ -303,8 +333,18 @@ namespace kitfs::ui {
         const BrowserRow* focusedRow() const noexcept;
 
         ActionKind focusedAction() const noexcept { return actionFocus; }
-        bool isActionEnabled(ActionKind action) const noexcept;
+        bool isFocusedRowFile() const noexcept;
+        bool isFocusedRowArchive() const noexcept;
+        std::vector<ActionKind> visibleActions() const;
+        bool isActionEnabled(ActionKind action) const;
         static std::string_view actionLabel(ActionKind action) noexcept;
+
+        // Open the focused file via BrowserCallbacks::onOpenWith (e.g. OS app chooser).
+        bool openWithFocusedFile();
+
+        // Extract the focused .zip/.rar archive (or a specific archive URI) into the active directory.
+        bool extractFocusedArchive(ExtractMode mode);
+        bool extractArchiveUri(const Uri& archiveUri, ExtractMode mode);
 
         bool isSelectMode() const noexcept { return selectMode; }
         bool isUriSelected(const std::string& uri) const;
@@ -338,7 +378,7 @@ namespace kitfs::ui {
         static const std::vector<std::string>& oskRows(bool upper);
 
     private:
-        enum class PendingKind { None, Browse, OpenFile, SelectDirectory, Paste };
+        enum class PendingKind { None, Browse, OpenFile, OpenWith, SelectDirectory, Paste, Extract, Custom, Run, CreateZip };
         struct PendingOperation {
             PendingKind kind { PendingKind::None };
             Uri targetUri;
@@ -346,6 +386,8 @@ namespace kitfs::ui {
             std::vector<Uri> pasteSources;
             bool pasteIsCut { false };
             std::optional<ConflictPolicy> pastePolicy;
+            ExtractMode extractMode { ExtractMode::Here };
+            std::string customId;
         };
 
         struct AsyncJob;
@@ -383,6 +425,15 @@ namespace kitfs::ui {
             bool isCut,
             ConflictPolicy policy
         );
+        void beginExtract(const Uri& archiveUri, ExtractMode mode);
+        void beginCreateZip(std::vector<Uri> sources, Uri directory);
+        void finishCreateZip(const std::vector<Uri>& sources, const Uri& directory,
+                             const Result<ArchiveCreateResult>& result);
+        void finishExtractResult(
+            const Uri& archiveUri,
+            ExtractMode mode,
+            const Result<ArchiveExtractResult>& res
+        );
         void openCredentialsPrompt(const Uri& targetUri, const Error& err, PendingOperation pending);
         void submitCredentials();
         void handleContextMenuCommand(NavCommand cmd);
@@ -393,9 +444,19 @@ namespace kitfs::ui {
         bool navigateUpOneLevel();
         bool selectDirectoryUri(const Uri& dirUri);
         std::vector<Uri> gatherActionTargets() const;
+        bool allowsAction(ActionKind action) const noexcept;
+        const CustomAction* customAction(ActionKind action) const noexcept;
+        bool customActionVisible(const CustomAction& action) const;
+        bool invokeFileAction(PendingKind kind, const Uri& uri, std::string customId = {});
 
         FileSystem& fs;
         BrowserCallbacks callbacks;
+        BrowserOptions options;
+        std::vector<Entry> unfilteredEntries;
+        bool filterRefreshPending { false };
+        int heldNavigation { 0 };
+        float navigationTimer { 0 };
+        bool navigationRepeating { false };
         BrowserMode browserMode { BrowserMode::BrowseFiles };
         std::string titleText { "KITFS" };
         std::string selectDirLabel { "Select This Folder" };

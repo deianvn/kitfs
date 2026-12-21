@@ -34,10 +34,14 @@ namespace kitfs::ui {
     //   over any file or folder opens the Context Actions bottom sheet with haptic feedback.
     class BrowserView {
     public:
-        explicit BrowserView(FileSystem& fileSystem, Theme theme = {});
+        explicit BrowserView(FileSystem& fileSystem, Theme theme = {}, BrowserOptions options = {});
 
         // Call once from Stage::prepare() on the graphics thread.
         void prepare();
+        bool setFont(std::string path, float pixelScale = 2.0f) { return atlas.setFont(std::move(path), pixelScale); }
+        bool usesSmoothFonts() const noexcept { return atlas.usesSmoothFonts(); }
+        // Rebuild GPU glyph/icon atlas after SDL_EVENT_RENDER_TARGETS_RESET / DEVICE_RESET.
+        void rebuildGraphics() { atlas.build(); }
 
         // Adaptive TV / Phone layout configuration
         void setLayoutMode(LayoutMode mode) noexcept { layoutModeValue = mode; }
@@ -131,7 +135,8 @@ namespace kitfs::ui {
             float backBtnH { 0.0f };
         };
 
-        ComputedLayout computeLayout(const kit2d::Rect& bounds) const noexcept;
+        float fontScale(float preferred) const noexcept { return uiTheme.textScale > 0.0f ? uiTheme.textScale : preferred; }
+        ComputedLayout computeLayout(const kit2d::Rect& bounds) const;
         int hitTestFileRow(const ComputedLayout& layout, float px, float py) const noexcept;
         void handleTapAtWorldPos(kit2d::Vec2 pos, bool isRightClick, bool openOskOnFieldTap);
 

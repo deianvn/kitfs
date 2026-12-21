@@ -28,12 +28,18 @@ namespace kitfs {
             return out;
         }
 
-        std::filesystem::path makeUniqueTempPath(std::string_view filenameHint) {
+        std::filesystem::path makeUniqueTempPath(std::string_view filenameHint, const std::filesystem::path& cacheDirectory) {
             static std::atomic<std::uint64_t> counter { 0 };
             std::error_code ec;
-            auto base = std::filesystem::temp_directory_path(ec);
-            if (ec)
-                base = "/tmp";
+            std::filesystem::path base = cacheDirectory;
+            if (const char* envTmp = std::getenv("TMPDIR"); base.empty() && envTmp && envTmp[0] != '\0') {
+                base = envTmp;
+            }
+            if (base.empty()) {
+                base = std::filesystem::temp_directory_path(ec);
+                if (ec || base.empty())
+                    base = "/tmp";
+            }
             const auto dir = base / "kitfs-cache";
             std::filesystem::create_directories(dir, ec);
 
@@ -1126,7 +1132,7 @@ namespace kitfs {
         return Result<void>::success();
     }
 
-    Result<MaterializedFile> FileSystem::materializeToLocalFile(const Uri& target) {
+    Result<MaterializedFile> FileSystem::materializeToLocalFile(const Uri& target, const std::filesystem::path& cacheDirectory) {
         auto backend = backendForScheme(target.scheme());
         if (!backend) {
             return Error::make(
@@ -1148,7 +1154,7 @@ namespace kitfs {
         if (!inRes)
             return inRes.error();
 
-        const auto tempPath = makeUniqueTempPath(target.filename());
+        const auto tempPath = makeUniqueTempPath(target.filename(), cacheDirectory);
         std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
         if (!out)
             return Error::make(ErrorCode::IoError, "Failed to create temporary cache file");

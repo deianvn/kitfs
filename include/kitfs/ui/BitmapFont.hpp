@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <memory>
 
 namespace kitfs::ui {
 
@@ -30,6 +31,7 @@ namespace kitfs::ui {
         Plus,
         Star,
         Link,
+        Archive,
         Count
     };
 
@@ -45,7 +47,10 @@ namespace kitfs::ui {
     // font or PNG files and batching the entire UI into minimal SpriteBatch draw calls.
     class UiAtlas {
     public:
-        UiAtlas() = default;
+        UiAtlas();
+        ~UiAtlas();
+        bool setFont(std::string path = {}, float pixelScale = 2.0f);
+        bool usesSmoothFonts() const noexcept;
 
         // Must be called on the graphics thread while a kit2d Window/Graphics context is active.
         void build();
@@ -99,6 +104,8 @@ namespace kitfs::ui {
         std::unordered_map<char32_t, kit2d::TextureView> unicodeGlyphViews;
         std::array<kit2d::TextureView, static_cast<std::size_t>(Icon::Count)> iconViews {};
         bool ready { false };
+        struct SmoothText;
+        std::unique_ptr<SmoothText> smooth;
     };
 
 } // namespace kitfs::ui

@@ -47,6 +47,8 @@ namespace kitfs::ui {
         float headerHeight { 84.0f };
         float footerHeight { 52.0f };
         float padding { 20.0f };
+        // Zero preserves the built-in type hierarchy; positive values use one size throughout.
+        float textScale { 0.0f };
     };
 
 } // namespace kitfs::ui

@@ -140,7 +140,7 @@ namespace kitfs {
             const TransferOptions& options = {}
         );
 
-        Result<MaterializedFile> materializeToLocalFile(const Uri& target);
+        Result<MaterializedFile> materializeToLocalFile(const Uri& target, const std::filesystem::path& cacheDirectory = {});
 
     private:
         struct EndpointSession {

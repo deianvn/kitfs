@@ -24,25 +24,40 @@ set(KITFS_KIT2D_SOURCE_DIR "" CACHE PATH "Optional local path to an existing kit
 set(KITFS_LIBSMB2_SOURCE_DIR "" CACHE PATH "Optional local path to an existing libsmb2 checkout")
 
 # ---------------------------------------------------------------------------
-# Dependencies: Threads, libcurl, optional libsmb2
+# Dependencies: Threads, ZLIB (built-in ZIP/RAR), optional LibArchive, libcurl, libsmb2
 # ---------------------------------------------------------------------------
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
+
+set(KITFS_HAS_LIBARCHIVE 0)
+find_package(LibArchive QUIET)
+if(LibArchive_FOUND AND TARGET LibArchive::LibArchive)
+    set(KITFS_HAS_LIBARCHIVE 1)
+endif()
 
 set(KITFS_HAS_CURL 0)
 if(KITFS_ENABLE_CURL)
-    find_package(CURL REQUIRED)
-    set(KITFS_HAS_CURL 1)
+    if(ANDROID)
+        find_package(CURL QUIET)
+    else()
+        find_package(CURL REQUIRED)
+    endif()
+    if(CURL_FOUND)
+        set(KITFS_HAS_CURL 1)
+    endif()
 endif()
 
 set(KITFS_HAS_LIBSMB2 0)
 set(KITFS_LIBSMB2_TARGET "")
 if(KITFS_ENABLE_LIBSMB2)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(LIBSMB2 QUIET IMPORTED_TARGET libsmb2)
-        if(LIBSMB2_FOUND)
-            set(KITFS_HAS_LIBSMB2 1)
-            set(KITFS_LIBSMB2_TARGET PkgConfig::LIBSMB2)
+    if(NOT CMAKE_CROSSCOMPILING)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(LIBSMB2 QUIET IMPORTED_TARGET libsmb2)
+            if(LIBSMB2_FOUND)
+                set(KITFS_HAS_LIBSMB2 1)
+                set(KITFS_LIBSMB2_TARGET PkgConfig::LIBSMB2)
+            endif()
         endif()
     endif()
     if(NOT KITFS_HAS_LIBSMB2)
@@ -103,6 +118,8 @@ set(KITFS_CORE_SOURCES
     src/core/Types.cpp
     src/core/Uri.cpp
     src/core/Stream.cpp
+    src/core/Archive.cpp
+    src/core/ZipWriter.cpp
     src/core/Credentials.cpp
     src/core/Discovery.cpp
     src/core/Encoding.cpp
@@ -143,12 +160,17 @@ target_include_directories(kitfs
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(kitfs PUBLIC Threads::Threads)
+target_link_libraries(kitfs PUBLIC Threads::Threads PRIVATE ZLIB::ZLIB)
 target_compile_definitions(kitfs
     PUBLIC
         KITFS_HAS_CURL=${KITFS_HAS_CURL}
         KITFS_HAS_LIBSMB2=${KITFS_HAS_LIBSMB2}
+        KITFS_HAS_LIBARCHIVE=${KITFS_HAS_LIBARCHIVE}
 )
+
+if(KITFS_HAS_LIBARCHIVE)
+    target_link_libraries(kitfs PRIVATE LibArchive::LibArchive)
+endif()
 
 if(KITFS_HAS_CURL)
     target_link_libraries(kitfs PRIVATE CURL::libcurl)
@@ -212,6 +234,8 @@ if(KITFS_BUILD_UI)
     add_library(kitfs-ui
         src/ui/BitmapFont.cpp
         src/ui/BrowserController.cpp
+        src/ui/BrowserOptions.cpp
+        src/ui/BrowserActions.cpp
         src/ui/BrowserView.cpp
         src/ui/BrowserStage.cpp
     )
@@ -235,6 +259,16 @@ if(KITFS_BUILD_UI)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(kitfs-ui PUBLIC KitFS::kitfs Kit2D::scene)
+    if(TARGET Kit2D::text)
+        target_link_libraries(kitfs-ui PUBLIC Kit2D::text)
+        target_compile_definitions(kitfs-ui PUBLIC KITFS_UI_HAS_TTF=1)
+        if(NOT ANDROID)
+            target_compile_definitions(kitfs-ui PRIVATE
+                KITFS_UI_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/kitfs/fonts/NotoSans-Regular.ttf")
+        endif()
+    else()
+        target_compile_definitions(kitfs-ui PUBLIC KITFS_UI_HAS_TTF=0)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -265,6 +299,7 @@ if(KITFS_BUILD_TESTS)
 
     kitfs_add_test(kitfs-uri-tests tests/UriAndTypesTests.cpp)
     kitfs_add_test(kitfs-local-transfer-tests tests/LocalVfsAndTransferTests.cpp)
+    target_link_libraries(kitfs-local-transfer-tests PRIVATE ZLIB::ZLIB)
     kitfs_add_test(kitfs-reconnect-tests tests/ReconnectAndAuthTests.cpp)
 
     if(KITFS_HAS_CURL AND UNIX)

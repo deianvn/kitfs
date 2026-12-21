@@ -6,8 +6,97 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <cmath>
+#include <map>
+#if KITFS_UI_HAS_TTF
+#include <kit2d/text/Font.hpp>
+#endif
 
 namespace kitfs::ui {
+
+    struct UiAtlas::SmoothText {
+#if KITFS_UI_HAS_TTF
+        struct Cached { kit2d::Texture texture; std::uint64_t used; };
+        std::string path;
+        float density { 2.0f };
+        std::map<int, std::unique_ptr<kit2d::Font>> fonts;
+        std::unordered_map<std::string, Cached> cache;
+        std::uint64_t clock { 0 };
+        kit2d::Font& font(float scale) {
+            const int size = std::max(8, static_cast<int>(std::lround(10.0f * scale * density)));
+            auto& font = fonts[size];
+            if (!font) font = std::make_unique<kit2d::Font>(path.c_str(), static_cast<float>(size));
+            return *font;
+        }
+        float width(std::string_view text, float scale) {
+            return static_cast<float>(font(scale).measureUtf8(text).x) / density;
+        }
+        void draw(kit2d::SpriteBatch& batch, std::string_view text, float x, float y,
+                  float scale, kit2d::Color color, float maxWidth) {
+            auto& face = font(scale);
+            std::string display(text);
+            if (maxWidth > 0 && width(display, scale) > maxWidth) {
+                std::size_t low = 0, high = countUtf8Codepoints(display);
+                while (low < high) {
+                    const auto mid = (low + high + 1) / 2;
+                    if (width(truncateUtf8(text, mid), scale) <= maxWidth) low = mid;
+                    else high = mid - 1;
+                }
+                if (!low) return;
+                display = truncateUtf8(text, low);
+            }
+            const auto key = std::to_string(static_cast<int>(std::lround(10.0f * scale * density))) + ':' + display;
+            auto entry = cache.find(key);
+            if (entry == cache.end()) {
+                if (cache.size() >= 256) {
+                    const auto oldest = std::min_element(cache.begin(), cache.end(), [](const auto& a, const auto& b) {
+                        return a.second.used < b.second.used;
+                    });
+                    cache.erase(oldest);
+                }
+                const auto bitmap = face.renderUtf8(display);
+                if (bitmap.width <= 0 || bitmap.height <= 0) return;
+                auto texture = kit2d::Texture::fromRgba(bitmap.width, bitmap.height, bitmap.rgbaPixels.data(),
+                    static_cast<std::size_t>(bitmap.width) * 4);
+                entry = cache.emplace(key, Cached { std::move(texture), ++clock }).first;
+            }
+            entry->second.used = ++clock;
+            kit2d::Sprite sprite { kit2d::TextureView(entry->second.texture) };
+            sprite.setPosition(x, y - 3.0f * scale);
+            const auto size = entry->second.texture.getSize();
+            sprite.setSize(static_cast<float>(size.x) / density, static_cast<float>(size.y) / density);
+            sprite.setColor(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f);
+            batch.draw(sprite);
+        }
+#endif
+    };
+
+    UiAtlas::UiAtlas() = default;
+    UiAtlas::~UiAtlas() = default;
+    bool UiAtlas::usesSmoothFonts() const noexcept { return static_cast<bool>(smooth); }
+    bool UiAtlas::setFont(std::string path, float pixelScale) {
+        if (!std::isfinite(pixelScale) || pixelScale <= 0) return false;
+#if KITFS_UI_HAS_TTF
+        try {
+            if (path.empty()) {
+#if defined(__ANDROID__)
+                path = "kitfs/fonts/NotoSans-Regular.ttf";
+#else
+                path = KITFS_UI_FONT_PATH;
+#endif
+            }
+            auto next = std::make_unique<SmoothText>();
+            next->path = std::move(path);
+            next->density = std::clamp(pixelScale, 1.0f, 4.0f);
+            (void)next->font(2.0f);
+            smooth = std::move(next);
+            return true;
+        } catch (const std::exception&) { return false; }
+#else
+        (void)path; (void)pixelScale;
+        return false;
+#endif
+    }
 
     namespace {
 
@@ -612,6 +701,21 @@ namespace kitfs::ui {
                 0b001000010000,
                 0b000111100000,
                 0b000000000000
+            },
+            // Archive (ZIP / RAR box with zipper teeth)
+            {
+                0b011111111110,
+                0b100001100001,
+                0b100010000001,
+                0b100001100001,
+                0b100010000001,
+                0b100001100001,
+                0b100011110001,
+                0b100010010001,
+                0b100011110001,
+                0b100000000001,
+                0b011111111110,
+                0b000000000000
             }
         }};
 
@@ -733,6 +837,9 @@ namespace kitfs::ui {
     }
 
     void UiAtlas::build() {
+#if KITFS_UI_HAS_TTF
+        if (smooth) smooth->cache.clear();
+#endif
         constexpr int atlasW = 256;
         constexpr int atlasH = 256;
 
@@ -878,6 +985,10 @@ namespace kitfs::ui {
     }
 
     float UiAtlas::measureTextWidth(std::string_view text, float scale) const noexcept {
+        if (scale <= 0 || text.empty()) return 0;
+#if KITFS_UI_HAS_TTF
+        if (smooth) { try { return smooth->width(text, scale); } catch (const std::exception&) {} }
+#endif
         const std::size_t count = countUtf8Codepoints(text);
         if (count == 0)
             return 0.0f;
@@ -895,6 +1006,9 @@ namespace kitfs::ui {
     ) const {
         if (!ready || text.empty() || scale <= 0.0f)
             return;
+#if KITFS_UI_HAS_TTF
+        if (smooth) { smooth->draw(batch, text, x, y, scale, color, maxWidth); return; }
+#endif
 
         const float advance = 6.0f * scale;
         std::string truncated;

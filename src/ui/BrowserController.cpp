@@ -7,6 +7,19 @@ namespace kitfs::ui {
 
     namespace {
 
+        Result<ArchiveCreateResult> createNamedZip(FileSystem& fs, const std::vector<Uri>& sources,
+            const Uri& directory, const ArchiveCreateOptions& options) {
+            const std::string base = sources.size() == 1 ? sources.front().filename() : "Archive";
+            for (int suffix = 0; suffix < 10000; ++suffix) {
+                const std::string name = base + (suffix ? " (" + std::to_string(suffix) + ")" : "") + ".zip";
+                const auto output = fs.resource(directory).child(name);
+                auto result = createZipArchive(fs, sources, output.uri(), options);
+                if (!result && result.error().code == ErrorCode::AlreadyExists) continue;
+                return result;
+            }
+            return Error::make(ErrorCode::AlreadyExists, "No available ZIP filename");
+        }
+
         const std::vector<std::string>& lowerOsk() {
             static const std::vector<std::string> rows {
                 "1234567890-_",
@@ -44,14 +57,20 @@ namespace kitfs::ui {
 
         mutable std::mutex progressMutex;
         TransferProgress progress;
+        ExtractMode extractMode { ExtractMode::Here };
+        ArchiveExtractProgress extractProgress;
 
         std::optional<Result<std::vector<Entry>>> listResult;
         std::optional<Result<std::vector<ConflictInfo>>> conflictResult;
         std::optional<Result<void>> transferResult;
+        std::optional<Result<ArchiveExtractResult>> extractResult;
+        std::optional<Result<ArchiveCreateResult>> createResult;
     };
 
-    BrowserController::BrowserController(FileSystem& fileSystem)
-        : fs(fileSystem) {
+    BrowserController::BrowserController(FileSystem& fileSystem, BrowserOptions browserOptions)
+        : fs(fileSystem), options(std::move(browserOptions)) {
+        auto custom = std::move(options.customActions);
+        setCustomActions(std::move(custom));
         rebuildSourcesRows(false);
     }
 
@@ -204,8 +223,50 @@ namespace kitfs::ui {
             case ActionKind::Select: return "Select";
             case ActionKind::Favourite: return "Favourite";
             case ActionKind::CopyPath: return "Copy Path";
+            case ActionKind::Extract: return "Extract";
+            case ActionKind::ExtractAutoSubfolder: return "Extract (Auto)";
+            case ActionKind::OpenWith: return "Open With";
+            case ActionKind::Run: return "Run / Install";
+            case ActionKind::CreateZip: return "Compress to ZIP";
             default: return "";
         }
+    }
+
+    bool BrowserController::isFocusedRowFile() const noexcept {
+        if (atSourcesRoot)
+            return false;
+        const auto* row = focusedRow();
+        return row != nullptr &&
+            row->kind == BrowserRow::Kind::Entry &&
+            !row->entry.isDirectory();
+    }
+
+    bool BrowserController::isFocusedRowArchive() const noexcept {
+        if (!isFocusedRowFile())
+            return false;
+        const auto* row = focusedRow();
+        return isSupportedArchiveName(row->entry.name.empty() ? row->label : row->entry.name);
+    }
+
+    std::vector<ActionKind> BrowserController::visibleActions() const {
+        std::vector<ActionKind> actions;
+        actions.reserve(9);
+        for (std::size_t i = 0; i < options.customActions.size(); ++i)
+            if (customActionVisible(options.customActions[i]))
+                actions.push_back(static_cast<ActionKind>(static_cast<int>(ActionKind::Custom) + static_cast<int>(i)));
+        if (hasAction(options.actions, Actions::ARCHIVE) && isFocusedRowArchive()) {
+            actions.push_back(ActionKind::Extract);
+            actions.push_back(ActionKind::ExtractAutoSubfolder);
+        }
+        if (hasAction(options.actions, Actions::OPEN_WITH) && callbacks.onOpenWith && isFocusedRowFile()) {
+            actions.push_back(ActionKind::OpenWith);
+        }
+        if (isActionEnabled(ActionKind::Run)) actions.push_back(ActionKind::Run);
+        for (const auto action : {ActionKind::Copy, ActionKind::Cut, ActionKind::Paste, ActionKind::Select,
+                                  ActionKind::Favourite, ActionKind::CopyPath})
+            if (allowsAction(action)) actions.push_back(action);
+        if (isActionEnabled(ActionKind::CreateZip)) actions.push_back(ActionKind::CreateZip);
+        return actions;
     }
 
     std::string BrowserController::currentMountLabel() const {
@@ -548,7 +609,10 @@ namespace kitfs::ui {
             rowList.push_back(std::move(upRow));
         }
 
+        unfilteredEntries = *listRes;
+        filterRefreshPending = false;
         for (const auto& entry : *listRes) {
+            if (!entry.isDirectory() && !options.filter.matches(entry.name)) continue;
             const bool isHiddenEntry = entry.hidden ||
                 (!entry.name.empty() && entry.name.front() == '.') ||
                 entry.name == "Thumbs.db" ||
@@ -603,7 +667,12 @@ namespace kitfs::ui {
         return openUri(currentDir);
     }
 
-    bool BrowserController::isActionEnabled(ActionKind action) const noexcept {
+    bool BrowserController::isActionEnabled(ActionKind action) const {
+        if (!allowsAction(action)) return false;
+        if (const auto* custom = customAction(action)) {
+            if (!customActionVisible(*custom)) return false;
+            return !custom->isEnabled || custom->isEnabled(fs.resource(*Uri::parse(focusedRow()->uri)));
+        }
         if (atSourcesRoot) {
             if (action == ActionKind::Favourite)
                 return previewFavouriteTarget().has_value();
@@ -636,6 +705,18 @@ namespace kitfs::ui {
                 return previewFavouriteTarget().has_value();
             case ActionKind::CopyPath:
                 return previewCopyPathTarget().has_value();
+            case ActionKind::Extract:
+            case ActionKind::ExtractAutoSubfolder:
+                return currentDir.isValid() && isFocusedRowArchive();
+            case ActionKind::OpenWith:
+                return static_cast<bool>(callbacks.onOpenWith) && isFocusedRowFile();
+            case ActionKind::Run: {
+                if (!callbacks.onRun || !callbacks.canRun || !isFocusedRowFile()) return false;
+                const auto uri = Uri::parse(focusedRow()->uri);
+                return uri && callbacks.canRun(fs.resource(*uri));
+            }
+            case ActionKind::CreateZip:
+                return !gatherActionTargets().empty();
             default:
                 return false;
         }
@@ -672,6 +753,7 @@ namespace kitfs::ui {
     }
 
     bool BrowserController::copyFocusedPath() {
+        if (!allowsAction(ActionKind::CopyPath)) return false;
         auto target = previewCopyPathTarget();
         if (!target.has_value() || target->empty()) {
             setToast(StatusToast::Severity::Warning, "No path available to copy");
@@ -714,6 +796,7 @@ namespace kitfs::ui {
     }
 
     bool BrowserController::toggleFavouriteTarget() {
+        if (!allowsAction(ActionKind::Favourite)) return false;
         auto target = previewFavouriteTarget();
         if (!target.has_value()) {
             setToast(StatusToast::Severity::Warning, "No folder available to favourite");
@@ -805,16 +888,12 @@ namespace kitfs::ui {
     void BrowserController::enterActionsRail() {
         if (atSourcesRoot)
             return;
+        const auto actions = visibleActions();
+        if (actions.empty()) return;
         pane = FocusPane::ActionsRail;
-        // Start on Copy by default, or Paste if Copy is unavailable (e.g. empty dir with clipboard)
-        if (isActionEnabled(ActionKind::Copy))
-            actionFocus = ActionKind::Copy;
-        else if (isActionEnabled(ActionKind::Paste))
-            actionFocus = ActionKind::Paste;
-        else if (isActionEnabled(ActionKind::Select))
-            actionFocus = ActionKind::Select;
-        else
-            actionFocus = ActionKind::Copy;
+        actionFocus = actions.front();
+        for (const auto action : actions)
+            if (isActionEnabled(action)) { actionFocus = action; break; }
     }
 
     bool BrowserController::navigateUpOneLevel() {
@@ -896,6 +975,7 @@ namespace kitfs::ui {
     }
 
     bool BrowserController::requestOpenFile(const Uri& fileUri) {
+        if (!options.filter.matches(fileUri.filename())) return false;
         if (!fileUri.isValid()) {
             setToast(StatusToast::Severity::Error, "Invalid file URI");
             return false;
@@ -1044,17 +1124,31 @@ namespace kitfs::ui {
         }
 
         // ActionsRail
+        const auto actions = visibleActions();
+        auto currentActionIdx = [&]() -> int {
+            for (int i = 0; i < static_cast<int>(actions.size()); ++i) {
+                if (actions[static_cast<std::size_t>(i)] == actionFocus)
+                    return i;
+            }
+            return 0;
+        };
         switch (cmd) {
             case NavCommand::Up: {
-                const int n = static_cast<int>(ActionKind::Count);
-                actionFocus = static_cast<ActionKind>((static_cast<int>(actionFocus) + n - 1) % n);
+                if (!actions.empty()) {
+                    const int n = static_cast<int>(actions.size());
+                    const int idx = (currentActionIdx() + n - 1) % n;
+                    actionFocus = actions[static_cast<std::size_t>(idx)];
+                }
                 break;
             }
             case NavCommand::Down:
             case NavCommand::Right: {
-                // Both Down and Right cycle smoothly through Copy -> Cut -> Paste -> Select
-                const int n = static_cast<int>(ActionKind::Count);
-                actionFocus = static_cast<ActionKind>((static_cast<int>(actionFocus) + 1) % n);
+                // Both Down and Right cycle smoothly through the visible actions
+                if (!actions.empty()) {
+                    const int n = static_cast<int>(actions.size());
+                    const int idx = (currentActionIdx() + 1) % n;
+                    actionFocus = actions[static_cast<std::size_t>(idx)];
+                }
                 break;
             }
             case NavCommand::Left:
@@ -1068,6 +1162,11 @@ namespace kitfs::ui {
     }
 
     void BrowserController::executeFocusedAction() {
+        if (!isActionEnabled(actionFocus)) return;
+        if (const auto* custom = customAction(actionFocus)) {
+            (void)activateCustomAction(custom->id);
+            return;
+        }
         switch (actionFocus) {
             case ActionKind::Copy:
                 executeCopyOrCut(false);
@@ -1101,6 +1200,21 @@ namespace kitfs::ui {
             case ActionKind::CopyPath:
                 copyFocusedPath();
                 pane = FocusPane::FileList;
+                break;
+            case ActionKind::Extract:
+                (void)extractFocusedArchive(ExtractMode::Here);
+                break;
+            case ActionKind::ExtractAutoSubfolder:
+                (void)extractFocusedArchive(ExtractMode::AutoSubfolder);
+                break;
+            case ActionKind::OpenWith:
+                (void)openWithFocusedFile();
+                break;
+            case ActionKind::Run:
+                if (auto uri = Uri::parse(focusedRow()->uri); uri) (void)invokeFileAction(PendingKind::Run, *uri);
+                break;
+            case ActionKind::CreateZip:
+                beginCreateZip(gatherActionTargets(), currentDir);
                 break;
             default:
                 break;
@@ -1368,6 +1482,225 @@ namespace kitfs::ui {
             StatusToast::Severity::Success,
             actionVerb + std::to_string(sources.size()) + " item(s) to " + destDir.displayString()
         );
+        refresh();
+    }
+
+    bool BrowserController::openWithFocusedFile() {
+        if (!allowsAction(ActionKind::OpenWith)) return false;
+        pane = FocusPane::FileList;
+        if (!callbacks.onOpenWith || !isFocusedRowFile()) {
+            setToast(StatusToast::Severity::Warning, "Select a file to Open With");
+            return false;
+        }
+        const auto* row = focusedRow();
+        auto parsed = Uri::parse(row->uri);
+        if (!parsed) {
+            setToast(StatusToast::Severity::Error, parsed.error().message);
+            return false;
+        }
+        auto conn = fs.ensureConnected(*parsed);
+        if (!conn) {
+            if (conn.error().isAuthError()) {
+                PendingOperation pending;
+                pending.kind = PendingKind::OpenWith;
+                pending.targetUri = *parsed;
+                openCredentialsPrompt(*parsed, conn.error(), std::move(pending));
+                return false;
+            }
+            setToast(StatusToast::Severity::Error, conn.error().message);
+            return false;
+        }
+        callbacks.onOpenWith(fs.resource(*parsed));
+        return true;
+    }
+
+    bool BrowserController::extractFocusedArchive(ExtractMode mode) {
+        if (!isFocusedRowArchive()) {
+            setToast(StatusToast::Severity::Warning, "Select a .zip or .rar archive to extract");
+            pane = FocusPane::FileList;
+            return false;
+        }
+        const auto* row = focusedRow();
+        auto parsed = Uri::parse(row->uri);
+        if (!parsed) {
+            setToast(StatusToast::Severity::Error, parsed.error().message);
+            pane = FocusPane::FileList;
+            return false;
+        }
+        return extractArchiveUri(*parsed, mode);
+    }
+
+    bool BrowserController::extractArchiveUri(const Uri& archiveUri, ExtractMode mode) {
+        if (!hasAction(options.actions, Actions::ARCHIVE)) return false;
+        if (isBusy()) {
+            return false;
+        }
+        if (!archiveUri.isValid()) {
+            setToast(StatusToast::Severity::Error, "Invalid archive URI");
+            pane = FocusPane::FileList;
+            return false;
+        }
+        beginExtract(archiveUri, mode);
+        return true;
+    }
+
+    void BrowserController::beginCreateZip(std::vector<Uri> sources, Uri directory) {
+        if (isBusy() || !hasAction(options.actions, Actions::ARCHIVE) || sources.empty()) return;
+        if (!asyncOpsEnabled) {
+            auto result = createNamedZip(fs, sources, directory, {});
+            finishCreateZip(sources, directory, result);
+            return;
+        }
+        joinFinishedWorker();
+        if (asyncWorker.joinable()) return;
+        auto job = std::make_shared<AsyncJob>();
+        job->kind = BusyOperationKind::CreatingArchive;
+        job->pasteSources = std::move(sources);
+        job->pasteDestDir = std::move(directory);
+        activeJob = job;
+        BusyDialogState dialog;
+        dialog.kind = BusyOperationKind::CreatingArchive;
+        dialog.title = "CREATING ZIP...";
+        dialog.targetLabel = fs.displayPathForUri(job->pasteDestDir);
+        dialog.currentItem = "Inspecting source files...";
+        busyModal = std::move(dialog);
+        pane = FocusPane::BusyModal;
+        asyncWorker = std::thread([this, job] {
+            ArchiveCreateOptions options;
+            options.onProgress = [job](const ArchiveExtractProgress& progress) {
+                { std::lock_guard lock(job->progressMutex); job->extractProgress = progress; }
+                return !job->cancelRequested.load(std::memory_order_acquire);
+            };
+            job->createResult = createNamedZip(fs, job->pasteSources, job->pasteDestDir, options);
+            job->finished.store(true, std::memory_order_release);
+        });
+    }
+
+    void BrowserController::finishCreateZip(const std::vector<Uri>& sources, const Uri& directory,
+        const Result<ArchiveCreateResult>& result) {
+        pane = FocusPane::FileList;
+        if (!result) {
+            if (result.error().isAuthError()) {
+                PendingOperation pending;
+                pending.kind = PendingKind::CreateZip;
+                pending.pasteSources = sources;
+                pending.pasteDestDir = directory;
+                pending.targetUri = directory;
+                for (const auto& source : sources)
+                    if (fs.connectionState(source) == ConnectionState::AuthRequired) pending.targetUri = source;
+                openCredentialsPrompt(pending.targetUri, result.error(), pending);
+            } else setToast(StatusToast::Severity::Error, result.error().message);
+            return;
+        }
+        setToast(StatusToast::Severity::Success, "Created " + result->archiveUri.filename());
+        refresh();
+    }
+
+    void BrowserController::beginExtract(const Uri& archiveUri, ExtractMode mode) {
+        if (isBusy())
+            return;
+
+        const Uri destDir = (!atSourcesRoot && currentDir.isValid())
+            ? currentDir
+            : archiveUri.parent();
+
+        if (!destDir.isValid()) {
+            setToast(StatusToast::Severity::Error, "No valid destination directory for extraction");
+            pane = FocusPane::FileList;
+            return;
+        }
+
+        if (!asyncOpsEnabled) {
+            ArchiveExtractOptions opts;
+            opts.mode = mode;
+            auto res = extractArchive(fs, archiveUri, destDir, opts);
+            finishExtractResult(archiveUri, mode, res);
+            return;
+        }
+
+        joinFinishedWorker();
+        if (asyncWorker.joinable()) {
+            setToast(StatusToast::Severity::Warning, "Wait for previous operation to finish");
+            pane = FocusPane::FileList;
+            return;
+        }
+
+        auto job = std::make_shared<AsyncJob>();
+        job->kind = BusyOperationKind::Extracting;
+        job->targetUri = archiveUri;
+        job->pasteDestDir = destDir;
+        job->extractMode = mode;
+        activeJob = job;
+
+        const std::string archiveName = decodeFilenameToUtf8(
+            archiveUri.filename(),
+            fs.effectiveFilenameEncodingForUri(archiveUri)
+        );
+        BusyDialogState dlg;
+        dlg.kind = BusyOperationKind::Extracting;
+        dlg.title = (mode == ExtractMode::AutoSubfolder)
+            ? "EXTRACTING (AUTO SUBFOLDER)..."
+            : "EXTRACTING ARCHIVE...";
+        dlg.targetLabel = archiveName.empty() ? fs.displayPathForUri(archiveUri) : archiveName;
+        dlg.currentItem = "Inspecting archive entries...";
+        dlg.determinate = false;
+        dlg.progress01 = 0.0f;
+        dlg.cancellable = true;
+        busyModal = std::move(dlg);
+        pane = FocusPane::BusyModal;
+
+        asyncWorker = std::thread([this, job]() {
+            ArchiveExtractOptions opts;
+            opts.mode = job->extractMode;
+            opts.onProgress = [job](const ArchiveExtractProgress& p) -> bool {
+                {
+                    std::lock_guard<std::mutex> lock(job->progressMutex);
+                    job->extractProgress = p;
+                }
+                return !job->cancelRequested.load(std::memory_order_acquire);
+            };
+            auto res = extractArchive(fs, job->targetUri, job->pasteDestDir, opts);
+            job->extractResult.emplace(std::move(res));
+            job->finished.store(true, std::memory_order_release);
+        });
+    }
+
+    void BrowserController::finishExtractResult(
+        const Uri& archiveUri,
+        ExtractMode mode,
+        const Result<ArchiveExtractResult>& res
+    ) {
+        if (!res) {
+            if (res.error().code == ErrorCode::Cancelled) {
+                pane = FocusPane::FileList;
+                setToast(StatusToast::Severity::Warning, "Extraction cancelled");
+                refresh();
+                return;
+            }
+            if (res.error().isAuthError()) {
+                PendingOperation pending;
+                pending.kind = PendingKind::Extract;
+                pending.targetUri = archiveUri;
+                pending.extractMode = mode;
+                openCredentialsPrompt(archiveUri, res.error(), std::move(pending));
+                return;
+            }
+            pane = FocusPane::FileList;
+            setToast(StatusToast::Severity::Error, res.error().message);
+            return;
+        }
+
+        pane = FocusPane::FileList;
+        const auto& info = *res;
+        const std::uint64_t count = info.extractedFiles > 0 ? info.extractedFiles : info.extractedDirectories;
+        const std::string unit = info.extractedFiles > 0 ? " file(s)" : " folder(s)";
+        std::string msg = "Extracted " + std::to_string(count) + unit;
+        if (info.createdSubfolder && !info.subfolderName.empty()) {
+            msg += " into '" + info.subfolderName + "/'";
+        } else if (!info.subfolderName.empty()) {
+            msg += " into '" + info.subfolderName + "/'";
+        }
+        setToast(StatusToast::Severity::Success, std::move(msg), 5.0f);
         refresh();
     }
 
@@ -1702,6 +2035,9 @@ namespace kitfs::ui {
 
         // Immediately reconnect and retry the interrupted operation!
         switch (op.kind) {
+            case PendingKind::CreateZip:
+                beginCreateZip(std::move(op.pasteSources), std::move(op.pasteDestDir));
+                break;
             case PendingKind::Browse:
                 openUri(op.targetUri);
                 break;
@@ -1717,6 +2053,12 @@ namespace kitfs::ui {
                 }
                 if (callbacks.onOpenFile)
                     callbacks.onOpenFile(fs.resource(op.targetUri));
+                break;
+            }
+            case PendingKind::OpenWith:
+            case PendingKind::Run:
+            case PendingKind::Custom: {
+                (void)invokeFileAction(op.kind, op.targetUri, std::move(op.customId));
                 break;
             }
             case PendingKind::SelectDirectory: {
@@ -1739,6 +2081,9 @@ namespace kitfs::ui {
                 } else {
                     beginPaste();
                 }
+                break;
+            case PendingKind::Extract:
+                beginExtract(op.targetUri, op.extractMode);
                 break;
             case PendingKind::None:
                 break;
@@ -1808,7 +2153,18 @@ namespace kitfs::ui {
         } else if (row != nullptr) {
             menu.title = row->label;
             if (row->kind == BrowserRow::Kind::Entry) {
-                menu.subtitle = row->entry.isDirectory() ? "Folder" : "File";
+                if (row->entry.isDirectory()) {
+                    menu.subtitle = "Folder";
+                } else {
+                    const std::string& nm = row->entry.name.empty() ? row->label : row->entry.name;
+                    const auto fmt = detectArchiveFormat(nm);
+                    if (fmt == ArchiveFormat::Zip)
+                        menu.subtitle = "ZIP Archive";
+                    else if (fmt == ArchiveFormat::Rar)
+                        menu.subtitle = "RAR Archive";
+                    else
+                        menu.subtitle = "File";
+                }
             } else if (row->kind == BrowserRow::Kind::ParentLink) {
                 menu.subtitle = fs.displayPathForUri(currentDir);
             } else {
@@ -1828,6 +2184,16 @@ namespace kitfs::ui {
         };
 
         if (!atSourcesRoot) {
+            for (const auto kind : visibleActions())
+                if (customAction(kind)) pushIfEnabled(kind, std::string(actionText(kind)));
+            if (isFocusedRowArchive()) {
+                pushIfEnabled(ActionKind::Extract, "Extract Here");
+                pushIfEnabled(ActionKind::ExtractAutoSubfolder, "Extract (Auto Subfolder)");
+            }
+            if (callbacks.onOpenWith && isFocusedRowFile()) {
+                pushIfEnabled(ActionKind::OpenWith, "Open With...");
+            }
+            pushIfEnabled(ActionKind::Run, std::string(actionText(ActionKind::Run)));
             pushIfEnabled(ActionKind::Copy, selectedUris.size() > 1 ? "Copy Selected" : "Copy");
             pushIfEnabled(ActionKind::Cut, selectedUris.size() > 1 ? "Cut Selected" : "Cut");
             if (!clip.empty()) {
@@ -1850,6 +2216,7 @@ namespace kitfs::ui {
             favSaved
         );
         pushIfEnabled(ActionKind::CopyPath, "Copy Path");
+        if (!atSourcesRoot) pushIfEnabled(ActionKind::CreateZip, "Compress to ZIP");
 
         if (menu.items.empty()) {
             return false;
@@ -1920,6 +2287,7 @@ namespace kitfs::ui {
     }
 
     void BrowserController::activateAction(ActionKind action) {
+        if (!isActionEnabled(action)) return;
         if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail && pane != FocusPane::ContextMenu)
             return;
         contextMenuModal.reset();
@@ -1977,6 +2345,39 @@ namespace kitfs::ui {
                     1.0f
                 );
             }
+        } else if (busyModal && (activeJob->kind == BusyOperationKind::Extracting ||
+                                activeJob->kind == BusyOperationKind::CreatingArchive)) {
+            ArchiveExtractProgress snap;
+            {
+                std::lock_guard<std::mutex> lock(activeJob->progressMutex);
+                snap = activeJob->extractProgress;
+            }
+            busyModal->filesCompleted = snap.entriesCompleted;
+            busyModal->totalFiles = snap.totalEntries;
+            busyModal->bytesCompleted = snap.bytesCompleted;
+            busyModal->totalBytes = snap.totalBytes;
+
+            if (!busyModal->cancelRequested && !snap.currentEntry.empty()) {
+                busyModal->currentItem = snap.currentEntry;
+            }
+
+            if (snap.totalBytes > 0) {
+                busyModal->determinate = true;
+                busyModal->progress01 = std::clamp(
+                    static_cast<float>(static_cast<double>(snap.bytesCompleted) /
+                                       static_cast<double>(snap.totalBytes)),
+                    0.0f,
+                    1.0f
+                );
+            } else if (snap.totalEntries > 0) {
+                busyModal->determinate = true;
+                busyModal->progress01 = std::clamp(
+                    static_cast<float>(static_cast<double>(snap.entriesCompleted) /
+                                       static_cast<double>(snap.totalEntries)),
+                    0.0f,
+                    1.0f
+                );
+            }
         }
 
         if (!activeJob->finished.load(std::memory_order_acquire)) {
@@ -1996,6 +2397,11 @@ namespace kitfs::ui {
         busyModal.reset();
 
         switch (finishedJob->kind) {
+            case BusyOperationKind::CreatingArchive:
+                if (finishedJob->createResult)
+                    finishCreateZip(finishedJob->pasteSources, finishedJob->pasteDestDir, *finishedJob->createResult);
+                else pane = FocusPane::FileList;
+                break;
             case BusyOperationKind::OpeningFolder:
                 if (finishedJob->listResult.has_value()) {
                     (void)applyDirectoryListing(
@@ -2059,11 +2465,36 @@ namespace kitfs::ui {
                     pane = FocusPane::FileList;
                 }
                 break;
+
+            case BusyOperationKind::Extracting:
+                if (finishedJob->extractResult.has_value()) {
+                    finishExtractResult(
+                        finishedJob->targetUri,
+                        finishedJob->extractMode,
+                        *finishedJob->extractResult
+                    );
+                } else {
+                    pane = FocusPane::FileList;
+                }
+                break;
         }
     }
 
     void BrowserController::tick(float deltaTime) {
         pollAsyncJob(deltaTime);
+        if (filterRefreshPending && !isBusy() && !credsModal && !conflictModal) {
+            filterRefreshPending = false;
+            setFileFilter(options.filter);
+        }
+        if (heldNavigation && (pane == FocusPane::FileList || pane == FocusPane::ActionsRail)) {
+            navigationTimer += std::clamp(deltaTime, 0.0f, 0.1f);
+            const float interval = navigationRepeating ? 0.085f : 0.35f;
+            if (navigationTimer >= interval) {
+                navigationTimer = 0;
+                navigationRepeating = true;
+                handleCommand(heldNavigation < 0 ? NavCommand::Up : NavCommand::Down);
+            }
+        } else setNavigationHeld(0);
         if (statusToast && deltaTime > 0.0f) {
             statusToast->remainingSeconds -= deltaTime;
             if (statusToast->remainingSeconds <= 0.0f)

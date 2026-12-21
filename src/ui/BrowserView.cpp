@@ -48,16 +48,21 @@ namespace kitfs::ui {
                 case ActionKind::Select: return Icon::Select;
                 case ActionKind::Favourite: return Icon::Star;
                 case ActionKind::CopyPath: return Icon::Link;
+                case ActionKind::Extract:
+                case ActionKind::CreateZip:
+                case ActionKind::ExtractAutoSubfolder: return Icon::Archive;
+                case ActionKind::OpenWith: return Icon::ChevronRight;
                 default: return Icon::File;
             }
         }
 
     } // namespace
 
-    BrowserView::BrowserView(FileSystem& fileSystem, Theme theme)
-        : ctrl(fileSystem), uiTheme(theme) {}
+    BrowserView::BrowserView(FileSystem& fileSystem, Theme theme, BrowserOptions options)
+        : ctrl(fileSystem, std::move(options)), uiTheme(theme) {}
 
     void BrowserView::prepare() {
+        if (!atlas.isReady()) (void)atlas.setFont();
         if (!atlas.isReady())
             atlas.build();
     }
@@ -75,7 +80,7 @@ namespace kitfs::ui {
         longPressSeconds = std::clamp(seconds, 0.15f, 2.0f);
     }
 
-    BrowserView::ComputedLayout BrowserView::computeLayout(const kit2d::Rect& bounds) const noexcept {
+    BrowserView::ComputedLayout BrowserView::computeLayout(const kit2d::Rect& bounds) const {
         ComputedLayout layout;
         const float bx = static_cast<float>(bounds.x);
         const float by = static_cast<float>(bounds.y);
@@ -94,7 +99,7 @@ namespace kitfs::ui {
 
         layout.contentY = by + layout.headerH + layout.pad * 0.5f;
         layout.contentH = std::max(120.0f, bh - layout.headerH - layout.footerH - layout.phoneBarH - layout.pad);
-        layout.railW = (layout.phone || ctrl.isAtSourcesRoot()) ? 0.0f : uiTheme.actionRailWidth;
+        layout.railW = (layout.phone || ctrl.isAtSourcesRoot() || ctrl.visibleActions().empty()) ? 0.0f : uiTheme.actionRailWidth;
         layout.listX = bx + layout.pad;
         layout.listW = std::max(120.0f, bw - layout.pad * 2.0f - (layout.railW > 0.0f ? (layout.railW + layout.pad * 0.75f) : 0.0f));
         layout.listInnerY = layout.contentY + 42.0f;
@@ -152,8 +157,8 @@ namespace kitfs::ui {
         float dt,
         NavCommand cmd
     ) {
-        constexpr float initialDelay = 0.34f;
-        constexpr float repeatInterval = 0.075f;
+        constexpr float initialDelay = 0.35f;
+        constexpr float repeatInterval = 0.085f;
 
         if (justPressed) {
             ctrl.handleCommand(cmd);
@@ -460,10 +465,11 @@ namespace kitfs::ui {
         if (ctrl.focusPane() == FocusPane::ContextMenu && ctrl.contextMenu()) {
             const auto& menu = *ctrl.contextMenu();
             const float mw = std::min(560.0f, bw - 32.0f);
-            constexpr float headerPart = 88.0f;
-            constexpr float itemH = 50.0f;
-            constexpr float itemGap = 8.0f;
-            constexpr float cancelH = 48.0f;
+            const bool compact = menu.items.size() > 6;
+            const float headerPart = compact ? 80.0f : 88.0f;
+            const float itemH = compact ? 44.0f : 50.0f;
+            const float itemGap = compact ? 6.0f : 8.0f;
+            const float cancelH = compact ? 44.0f : 48.0f;
             constexpr float bottomPad = 18.0f;
             const float mh = std::min(
                 bh - 32.0f,
@@ -508,14 +514,14 @@ namespace kitfs::ui {
 
         if (ctrl.focusPane() == FocusPane::CredentialsModal && ctrl.credentialsDialog()) {
             const auto& dlg = *ctrl.credentialsDialog();
-            const float mw = std::min(740.0f, bw - 36.0f);
+            const float mw = std::min(uiTheme.textScale > 0 ? 1080.0f : 740.0f, bw - 36.0f);
             float baseH = 292.0f;
             if (dlg.showDomain) baseH += 54.0f;
             if (dlg.showSaveCredentials) baseH += 46.0f;
             const float mh = dlg.oskOpen ? (baseH + 220.0f) : baseH;
             const float mx = bx + (bw - mw) * 0.5f;
             const float my = std::max(by + 12.0f, by + (bh - mh) * 0.5f);
-            const float labelW = std::min(146.0f, mw * 0.30f);
+            const float labelW = std::min(uiTheme.textScale > 0 ? 260.0f : 146.0f, mw * 0.30f);
             const float fieldX = mx + 24.0f + labelW;
             const float fieldW = mw - 48.0f - labelW;
 
@@ -558,7 +564,7 @@ namespace kitfs::ui {
             if (dlg.oskOpen) {
                 const float oskY = curY + 72.0f;
                 const auto& rows = BrowserController::oskRows(dlg.oskUpper);
-                constexpr float keyH = 34.0f;
+                const float keyH = uiTheme.textScale > 0 ? 42.0f : 34.0f;
                 constexpr float keyGap = 4.0f;
                 for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
                     const auto& rowStr = rows[static_cast<std::size_t>(r)];
@@ -635,14 +641,16 @@ namespace kitfs::ui {
 
         // Check TV Actions Rail buttons
         if (layout.railW > 0.0f) {
+            const auto actions = ctrl.visibleActions();
+            const bool compact = actions.size() > 6;
             const float railX = layout.listX + layout.listW + layout.pad * 0.75f;
             const float btnStartY = layout.contentY + 48.0f;
-            constexpr float btnH = 48.0f;
-            constexpr float btnGap = 8.0f;
-            for (int i = 0; i < static_cast<int>(ActionKind::Count); ++i) {
+            const float btnH = compact ? 40.0f : 48.0f;
+            const float btnGap = compact ? 5.0f : 8.0f;
+            for (int i = 0; i < static_cast<int>(actions.size()); ++i) {
                 const float btnY = btnStartY + static_cast<float>(i) * (btnH + btnGap);
                 if (pointInRect(pos.x, pos.y, railX + 16.0f, btnY, layout.railW - 32.0f, btnH)) {
-                    ctrl.activateAction(static_cast<ActionKind>(i));
+                    ctrl.activateAction(actions[static_cast<std::size_t>(i)]);
                     return;
                 }
             }
@@ -813,7 +821,7 @@ namespace kitfs::ui {
         if (layout.hasBackButton) {
             atlas.drawRect(batch, layout.backBtnX, layout.backBtnY, layout.backBtnW, layout.backBtnH, uiTheme.actionIdle);
             atlas.drawBorder(batch, layout.backBtnX, layout.backBtnY, layout.backBtnW, layout.backBtnH, 1.5f, uiTheme.accent);
-            atlas.drawText(batch, "< BACK", layout.backBtnX + 12.0f, layout.backBtnY + 8.0f, 2.0f, uiTheme.accent);
+            atlas.drawText(batch, "< BACK", layout.backBtnX + 12.0f, layout.backBtnY + 8.0f, fontScale(2.0f), uiTheme.accent);
             titleStartX = layout.backBtnX + layout.backBtnW + 12.0f;
         }
 
@@ -823,18 +831,18 @@ namespace kitfs::ui {
         const float titleY = (titleScale > 2.5f) ? (y + 14.0f) : (y + 17.0f);
         const float rightReserve = layout.phone ? 120.0f : 420.0f;
         const float maxTitleW = std::max(90.0f, (x + w - pad - rightReserve) - titleStartX);
-        atlas.drawText(batch, title, titleStartX, titleY, titleScale, uiTheme.accent, maxTitleW);
+        atlas.drawText(batch, title, titleStartX, titleY, fontScale(titleScale), uiTheme.accent, maxTitleW);
 
         // Protocol & Location Badge
         const Protocol proto = ctrl.isAtSourcesRoot() ? Protocol::Unknown : ctrl.currentDirectory().protocol();
         const std::string badgeText = ctrl.isAtSourcesRoot() ? "SOURCES" : std::string(protocolBadge(proto));
         const kit2d::Color badgeCol = ctrl.isAtSourcesRoot() ? uiTheme.accent : protocolColor(proto);
-        const float measuredTitleW = std::min(maxTitleW, atlas.measureTextWidth(title, titleScale));
+        const float measuredTitleW = std::min(maxTitleW, atlas.measureTextWidth(title, fontScale(titleScale)));
         const float badgeX = titleStartX + measuredTitleW + 14.0f;
-        const float badgeW = atlas.measureTextWidth(badgeText, 1.8f) + 18.0f;
+        const float badgeW = atlas.measureTextWidth(badgeText, fontScale(1.8f)) + 18.0f;
         if (badgeX + badgeW < x + w - pad) {
-            atlas.drawRect(batch, badgeX, y + 13.0f, badgeW, 24.0f, badgeCol);
-            atlas.drawText(batch, badgeText, badgeX + 9.0f, y + 19.0f, 1.8f, uiTheme.background);
+            atlas.drawRect(batch, badgeX, y + 13.0f, badgeW, std::max(24.0f, 7.0f * fontScale(1.8f) + 10.0f), badgeCol);
+            atlas.drawText(batch, badgeText, badgeX + 9.0f, y + 19.0f, fontScale(1.8f), uiTheme.background);
         }
 
         // Current path / breadcrumb
@@ -842,7 +850,7 @@ namespace kitfs::ui {
             ? (layout.phone ? "Tap a source to browse" : "Select a storage source (Local / WebDAV / FTP / SMB)")
             : ctrl.fileSystem().displayPathForUri(ctrl.currentDirectory());
         const float locMaxW = layout.phone ? (w - pad * 2.0f) : (w - pad * 2.0f - 280.0f);
-        atlas.drawText(batch, location, x + pad, y + 52.0f, layout.phone ? 1.8f : 2.0f, uiTheme.textPrimary, locMaxW);
+        atlas.drawText(batch, location, x + pad, y + 52.0f, fontScale(layout.phone ? 1.8f : 2.0f), uiTheme.textPrimary, locMaxW);
 
         // Right-side status pills: Select Mode and Clipboard (TV mode; Phone uses bottom bar)
         if (!layout.phone) {
@@ -852,20 +860,20 @@ namespace kitfs::ui {
                 const bool isCut = ctrl.clipboard().mode == ClipboardMode::Cut;
                 const std::string clipText = (isCut ? "CUT: " : "COPY: ") +
                     std::to_string(ctrl.clipboard().items.size());
-                const float pw = atlas.measureTextWidth(clipText, 2.0f) + 22.0f;
+                const float pw = atlas.measureTextWidth(clipText, fontScale(2.0f)) + 22.0f;
                 pillRight -= pw;
                 const kit2d::Color pillBg = isCut ? uiTheme.accentWarm : uiTheme.accent;
-                atlas.drawRect(batch, pillRight, y + 13.0f, pw, 26.0f, pillBg);
-                atlas.drawText(batch, clipText, pillRight + 11.0f, y + 19.0f, 2.0f, uiTheme.background);
+                atlas.drawRect(batch, pillRight, y + 13.0f, pw, std::max(26.0f, 7.0f * fontScale(2.0f) + 10.0f), pillBg);
+                atlas.drawText(batch, clipText, pillRight + 11.0f, y + 19.0f, fontScale(2.0f), uiTheme.background);
                 pillRight -= 10.0f;
             }
 
             if (ctrl.isSelectMode()) {
                 const std::string selText = "SELECT MODE: " + std::to_string(ctrl.selectedCount());
-                const float pw = atlas.measureTextWidth(selText, 2.0f) + 22.0f;
+                const float pw = atlas.measureTextWidth(selText, fontScale(2.0f)) + 22.0f;
                 pillRight -= pw;
-                atlas.drawRect(batch, pillRight, y + 13.0f, pw, 26.0f, uiTheme.success);
-                atlas.drawText(batch, selText, pillRight + 11.0f, y + 19.0f, 2.0f, uiTheme.background);
+                atlas.drawRect(batch, pillRight, y + 13.0f, pw, std::max(26.0f, 7.0f * fontScale(2.0f) + 10.0f), uiTheme.success);
+                atlas.drawText(batch, selText, pillRight + 11.0f, y + 19.0f, fontScale(2.0f), uiTheme.background);
             }
         }
     }
@@ -893,15 +901,15 @@ namespace kitfs::ui {
             ? "STORAGE SOURCES (" + std::to_string(ctrl.rows().size()) + ")"
             : ctrl.currentMountLabel() + "  (" + std::to_string(ctrl.rows().size()) + " items)";
         atlas.drawText(
-            batch, listHeading, x + 14.0f, y + 13.0f, layout.phone ? 1.8f : 2.0f,
+            batch, listHeading, x + 14.0f, y + (uiTheme.textScale > 0 ? 6.0f : 13.0f), fontScale(layout.phone ? 1.8f : 2.0f),
             uiTheme.textSecondary, w - (layout.phone ? 130.0f : 180.0f)
         );
 
         if (ctrl.isSelectMode()) {
             const std::string selHint = layout.phone ? "TAP TO SELECT" : "CLICK ITEMS TO TOGGLE";
-            const float shw = atlas.measureTextWidth(selHint, layout.phone ? 1.6f : 2.0f);
+            const float shw = atlas.measureTextWidth(selHint, fontScale(layout.phone ? 1.6f : 2.0f));
             atlas.drawText(
-                batch, selHint, x + w - shw - 14.0f, y + 14.0f, layout.phone ? 1.6f : 2.0f, uiTheme.success
+                batch, selHint, x + w - shw - 14.0f, y + 14.0f, fontScale(layout.phone ? 1.6f : 2.0f), uiTheme.success
             );
         }
 
@@ -915,7 +923,7 @@ namespace kitfs::ui {
                 : (layout.phone
                     ? "Empty folder  (Tap PASTE below or Back)"
                     : "Empty directory  (Press RIGHT for Paste / Actions)");
-            atlas.drawText(batch, emptyMsg, x + 20.0f, listTop + 28.0f, 2.0f, uiTheme.textMuted, w - 40.0f);
+            atlas.drawText(batch, emptyMsg, x + 20.0f, listTop + 28.0f, fontScale(2.0f), uiTheme.textMuted, w - 40.0f);
             return;
         }
 
@@ -1008,6 +1016,10 @@ namespace kitfs::ui {
             } else if (row.entry.isDirectory()) {
                 icon = Icon::Folder;
                 iconCol = uiTheme.accentWarm;
+            } else if (row.kind == BrowserRow::Kind::Entry &&
+                       isSupportedArchiveName(row.entry.name.empty() ? row.label : row.entry.name)) {
+                icon = Icon::Archive;
+                iconCol = uiTheme.accent;
             }
             if (isCut)
                 iconCol = uiTheme.rowCutTint;
@@ -1038,7 +1050,7 @@ namespace kitfs::ui {
                 }
             }
             atlas.drawText(
-                batch, displayLabel, cursorX, ry + (rowH - 14.0f) * 0.5f, 2.0f, labelCol,
+                batch, displayLabel, cursorX, ry + (rowH - 7.0f * fontScale(2.0f)) * 0.5f, fontScale(2.0f), labelCol,
                 std::max(80.0f, (x + w - scrollbarReserve - rightMetaW) - cursorX)
             );
 
@@ -1049,69 +1061,69 @@ namespace kitfs::ui {
                 float rightEdge = x + w - scrollbarReserve - 16.0f;
 
                 const std::string badge(protocolBadge(row.protocol));
-                const float bwTag = atlas.measureTextWidth(badge, 1.8f) + 14.0f;
+                const float bwTag = atlas.measureTextWidth(badge, fontScale(1.8f)) + 14.0f;
                 rightEdge -= bwTag;
                 const float badgeY = ry + (rowH - 24.0f) * 0.5f;
                 atlas.drawRect(batch, rightEdge, badgeY, bwTag, 24.0f, protocolColor(row.protocol));
-                atlas.drawText(batch, badge, rightEdge + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                atlas.drawText(batch, badge, rightEdge + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
                 rightEdge -= 8.0f;
 
                 if (!layout.phone) {
                     if (row.kind == BrowserRow::Kind::FavouriteFolder) {
                         const std::string favTag = "FAV";
-                        const float fwTag = atlas.measureTextWidth(favTag, 1.8f) + 14.0f;
+                        const float fwTag = atlas.measureTextWidth(favTag, fontScale(1.8f)) + 14.0f;
                         rightEdge -= fwTag;
                         atlas.drawRect(batch, rightEdge, badgeY, fwTag, 24.0f, uiTheme.accentWarm);
-                        atlas.drawText(batch, favTag, rightEdge + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                        atlas.drawText(batch, favTag, rightEdge + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
                         rightEdge -= 8.0f;
                     } else if (row.kind == BrowserRow::Kind::DiscoveredServer) {
                         const std::string lanTag = "LAN";
-                        const float lwTag = atlas.measureTextWidth(lanTag, 1.8f) + 14.0f;
+                        const float lwTag = atlas.measureTextWidth(lanTag, fontScale(1.8f)) + 14.0f;
                         rightEdge -= lwTag;
                         atlas.drawRect(batch, rightEdge, badgeY, lwTag, 24.0f, uiTheme.accentWarm);
-                        atlas.drawText(batch, lanTag, rightEdge + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                        atlas.drawText(batch, lanTag, rightEdge + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
                         rightEdge -= 8.0f;
                     }
 
                     if (row.hasSavedCredentials) {
                         const std::string savedTag = "SAVED";
-                        const float swTag = atlas.measureTextWidth(savedTag, 1.8f) + 14.0f;
+                        const float swTag = atlas.measureTextWidth(savedTag, fontScale(1.8f)) + 14.0f;
                         rightEdge -= swTag;
                         atlas.drawRect(batch, rightEdge, badgeY, swTag, 24.0f, uiTheme.success);
-                        atlas.drawText(batch, savedTag, rightEdge + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                        atlas.drawText(batch, savedTag, rightEdge + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
                     }
                 }
             } else if (row.kind == BrowserRow::Kind::ScanNetworkAction) {
                 const std::string badge = ctrl.fileSystem().discovery().isScanning() ? "SCANNING" : "SCAN LAN";
-                const float bwTag = atlas.measureTextWidth(badge, 1.8f) + 14.0f;
+                const float bwTag = atlas.measureTextWidth(badge, fontScale(1.8f)) + 14.0f;
                 const float tagX = x + w - scrollbarReserve - bwTag - 16.0f;
                 const float badgeY = ry + (rowH - 24.0f) * 0.5f;
                 atlas.drawRect(batch, tagX, badgeY, bwTag, 24.0f, uiTheme.accentWarm);
-                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
             } else if (row.kind == BrowserRow::Kind::AddSourceAction) {
                 const std::string badge = "ADD";
-                const float bwTag = atlas.measureTextWidth(badge, 1.8f) + 14.0f;
+                const float bwTag = atlas.measureTextWidth(badge, fontScale(1.8f)) + 14.0f;
                 const float tagX = x + w - scrollbarReserve - bwTag - 16.0f;
                 const float badgeY = ry + (rowH - 24.0f) * 0.5f;
                 atlas.drawRect(batch, tagX, badgeY, bwTag, 24.0f, uiTheme.accent);
-                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
             } else if (row.kind == BrowserRow::Kind::SelectCurrentDirectory) {
                 const std::string badge = "SET FOLDER";
-                const float bwTag = atlas.measureTextWidth(badge, 1.8f) + 14.0f;
+                const float bwTag = atlas.measureTextWidth(badge, fontScale(1.8f)) + 14.0f;
                 const float tagX = x + w - scrollbarReserve - bwTag - 16.0f;
                 const float badgeY = ry + (rowH - 24.0f) * 0.5f;
                 atlas.drawRect(batch, tagX, badgeY, bwTag, 24.0f, uiTheme.success);
-                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, 1.8f, uiTheme.background);
+                atlas.drawText(batch, badge, tagX + 7.0f, badgeY + 6.0f, fontScale(1.8f), uiTheme.background);
             } else if (row.kind == BrowserRow::Kind::Entry) {
                 std::string meta = row.entry.isDirectory() ? "DIR" : formatFileSize(row.entry.size);
                 if (isCut)
                     meta = "[CUT] " + meta;
-                const float scaleMeta = layout.phone ? 1.8f : 2.0f;
-                const float mw = atlas.measureTextWidth(meta, scaleMeta);
+                const float scaleMeta = fontScale(layout.phone ? 1.8f : 2.0f);
+                const float mw = atlas.measureTextWidth(meta, fontScale(scaleMeta));
                 const float metaX = x + w - scrollbarReserve - mw - 18.0f;
                 atlas.drawText(
                     batch, meta, metaX,
-                    ry + (rowH - 7.0f * scaleMeta) * 0.5f, scaleMeta,
+                    ry + (rowH - 7.0f * scaleMeta) * 0.5f, fontScale(scaleMeta),
                     isCut ? uiTheme.rowCutTint : uiTheme.textMuted
                 );
                 if (row.isFavourite) {
@@ -1121,10 +1133,10 @@ namespace kitfs::ui {
                     );
                 }
             } else if (row.kind == BrowserRow::Kind::ParentLink) {
-                const float mw = atlas.measureTextWidth("UP", 2.0f);
+                const float mw = atlas.measureTextWidth("UP", fontScale(2.0f));
                 atlas.drawText(
                     batch, "UP", x + w - scrollbarReserve - mw - 18.0f,
-                    ry + (rowH - 14.0f) * 0.5f, 2.0f, uiTheme.textMuted
+                    ry + (rowH - 7.0f * fontScale(2.0f)) * 0.5f, fontScale(2.0f), uiTheme.textMuted
                 );
             }
         }
@@ -1157,7 +1169,7 @@ namespace kitfs::ui {
 
         atlas.drawRect(batch, x + 2.0f, y + 2.0f, w - 4.0f, 36.0f, uiTheme.headerBg);
         atlas.drawText(
-            batch, "ACTIONS", x + 16.0f, y + 13.0f, 2.0f,
+            batch, "ACTIONS", x + 16.0f, y + (uiTheme.textScale > 0 ? 6.0f : 13.0f), fontScale(2.0f),
             railFocused ? uiTheme.accent : uiTheme.textSecondary
         );
         atlas.drawIcon(
@@ -1165,16 +1177,15 @@ namespace kitfs::ui {
             railFocused ? uiTheme.accent : uiTheme.textMuted
         );
 
-        constexpr std::array<Icon, 6> icons {
-            Icon::Copy, Icon::Cut, Icon::Paste, Icon::Select, Icon::Star, Icon::Link
-        };
+        const auto actions = ctrl.visibleActions();
+        const bool compact = actions.size() > 6;
         const float btnStartY = y + 48.0f;
-        constexpr float btnH = 48.0f;
-        constexpr float btnGap = 8.0f;
+        const float btnH = compact ? 40.0f : 48.0f;
+        const float btnGap = compact ? 5.0f : 8.0f;
         const bool favSaved = ctrl.isFavouriteTargetSaved();
 
-        for (int i = 0; i < static_cast<int>(ActionKind::Count); ++i) {
-            const auto kind = static_cast<ActionKind>(i);
+        for (int i = 0; i < static_cast<int>(actions.size()); ++i) {
+            const auto kind = actions[static_cast<std::size_t>(i)];
             const bool focused = railFocused && (ctrl.focusedAction() == kind);
             const bool enabled = ctrl.isActionEnabled(kind);
             const bool activeToggle = (kind == ActionKind::Select && ctrl.isSelectMode()) ||
@@ -1206,9 +1217,10 @@ namespace kitfs::ui {
                 : activeToggle               ? activeCol
                                              : uiTheme.textSecondary;
 
-            atlas.drawIcon(batch, icons[static_cast<std::size_t>(i)], bx + 14.0f, by + 13.0f, 22.0f, fg);
+            const float iconSize = compact ? 20.0f : 22.0f;
+            atlas.drawIcon(batch, iconForAction(kind), bx + 14.0f, by + (btnH - iconSize) * 0.5f, iconSize, fg);
 
-            std::string label(BrowserController::actionLabel(kind));
+            std::string label(ctrl.actionText(kind));
             if (kind == ActionKind::Select && ctrl.isSelectMode())
                 label = "Select [ON]";
             else if (kind == ActionKind::Paste && !ctrl.clipboard().empty())
@@ -1216,43 +1228,67 @@ namespace kitfs::ui {
             else if (kind == ActionKind::Favourite)
                 label = favSaved ? "Unfavourite" : "Favourite";
 
-            atlas.drawText(batch, label, bx + 44.0f, by + 17.0f, 2.0f, fg, bw - 52.0f);
+            const float textScale = fontScale(compact ? 1.85f : 2.0f);
+            atlas.drawText(
+                batch, label, bx + 44.0f, by + (btnH - 7.0f * textScale) * 0.5f, fontScale(textScale), fg, bw - 52.0f
+            );
         }
 
-        // Context target preview box at bottom of Actions Rail (Favourite / Copy Path / Paste target)
-        const float infoY = btnStartY + static_cast<float>(ActionKind::Count) * (btnH + btnGap) + 8.0f;
-        if (infoY + 80.0f < y + h) {
+        // Context target preview box at bottom of Actions Rail (Extract / Favourite / Copy Path / Paste target)
+        const float infoY = btnStartY + static_cast<float>(actions.size()) * (btnH + btnGap) + 8.0f;
+        if (infoY + (uiTheme.textScale > 0 ? 132.0f : 76.0f) < y + h) {
             atlas.drawRect(batch, x + 16.0f, infoY, w - 32.0f, y + h - infoY - 14.0f, uiTheme.inputBg);
             atlas.drawBorder(batch, x + 16.0f, infoY, w - 32.0f, y + h - infoY - 14.0f, 1.0f, uiTheme.panelBorder);
 
-            if (railFocused && ctrl.focusedAction() == ActionKind::Favourite) {
+            if (railFocused && ctrl.focusedAction() == ActionKind::Extract) {
+                atlas.drawText(batch, "EXTRACT HERE", x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.accent);
+                atlas.drawText(batch, "Current folder:", x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.textMuted);
+                const std::string dirName = ctrl.currentDirectory().filename().empty()
+                    ? "/"
+                    : ctrl.currentDirectory().filename();
+                atlas.drawText(batch, dirName, x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(1.8f), uiTheme.textPrimary, w - 52.0f);
+            } else if (railFocused && ctrl.focusedAction() == ActionKind::ExtractAutoSubfolder) {
+                atlas.drawText(batch, "AUTO SUBFOLDER", x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.accent);
+                atlas.drawText(batch, "Smart folder:", x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.textMuted);
+                std::string stem = "archive/";
+                if (const auto* row = ctrl.focusedRow(); row != nullptr) {
+                    stem = archiveStemName(row->entry.name.empty() ? row->label : row->entry.name) + "/";
+                }
+                atlas.drawText(batch, stem, x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(1.8f), uiTheme.textPrimary, w - 52.0f);
+            } else if (railFocused && ctrl.focusedAction() == ActionKind::OpenWith) {
+                atlas.drawText(batch, "OPEN WITH APP", x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.accent);
+                atlas.drawText(batch, "Choose app for:", x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.textMuted);
+                if (const auto* row = ctrl.focusedRow(); row != nullptr) {
+                    atlas.drawText(batch, row->label, x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(1.8f), uiTheme.textPrimary, w - 52.0f);
+                }
+            } else if (railFocused && ctrl.focusedAction() == ActionKind::Favourite) {
                 atlas.drawText(
                     batch, favSaved ? "REMOVE FAVOURITE" : "ADD TO PAGE 1",
-                    x + 26.0f, infoY + 12.0f, 1.5f, uiTheme.accentWarm
+                    x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.accentWarm
                 );
                 if (auto target = ctrl.previewFavouriteTarget(); target.has_value()) {
                     atlas.drawText(
-                        batch, "Folder:", x + 26.0f, infoY + 32.0f, 1.5f, uiTheme.textMuted
+                        batch, "Folder:", x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.textMuted
                     );
                     const std::string name = target->filename().empty()
                         ? target->displayString()
                         : target->filename();
                     atlas.drawText(
-                        batch, name, x + 26.0f, infoY + 52.0f, 2.0f, uiTheme.textPrimary, w - 52.0f
+                        batch, name, x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(2.0f), uiTheme.textPrimary, w - 52.0f
                     );
                 }
             } else if (railFocused && ctrl.focusedAction() == ActionKind::CopyPath) {
-                atlas.drawText(batch, "COPY PATH", x + 26.0f, infoY + 12.0f, 1.5f, uiTheme.accent);
+                atlas.drawText(batch, "COPY PATH", x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.accent);
                 if (auto target = ctrl.previewCopyPathTarget(); target.has_value()) {
                     atlas.drawText(
-                        batch, "Selected path:", x + 26.0f, infoY + 32.0f, 1.5f, uiTheme.textMuted
+                        batch, "Selected path:", x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.textMuted
                     );
                     atlas.drawText(
-                        batch, *target, x + 26.0f, infoY + 52.0f, 1.6f, uiTheme.textPrimary, w - 52.0f
+                        batch, *target, x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(1.6f), uiTheme.textPrimary, w - 52.0f
                     );
                 }
             } else {
-                atlas.drawText(batch, "PASTE TARGET", x + 26.0f, infoY + 12.0f, 1.5f, uiTheme.textMuted);
+                atlas.drawText(batch, "PASTE TARGET", x + 26.0f, infoY + 12.0f, fontScale(1.5f), uiTheme.textMuted);
 
                 if (auto target = ctrl.previewPasteDestination(); target.has_value()) {
                     const bool overDir = ctrl.focusedRow() &&
@@ -1260,11 +1296,11 @@ namespace kitfs::ui {
                         ctrl.focusedRow()->entry.isDirectory();
                     atlas.drawText(
                         batch, overDir ? "Inside folder:" : "Current folder:",
-                        x + 26.0f, infoY + 32.0f, 1.5f, uiTheme.accent
+                        x + 26.0f, infoY + (uiTheme.textScale > 0 ? 46.0f : 32.0f), fontScale(1.5f), uiTheme.accent
                     );
                     atlas.drawText(
                         batch, target->filename().empty() ? "/" : target->filename(),
-                        x + 26.0f, infoY + 52.0f, 2.0f, uiTheme.textPrimary, w - 52.0f
+                        x + 26.0f, infoY + (uiTheme.textScale > 0 ? 80.0f : 52.0f), fontScale(2.0f), uiTheme.textPrimary, w - 52.0f
                     );
                 }
             }
@@ -1291,28 +1327,28 @@ namespace kitfs::ui {
             const std::string actLabel = "ACTIONS (" + std::to_string(ctrl.selectedCount()) + ")";
             atlas.drawRect(batch, leftX, btnY, btnW, btnH, uiTheme.actionFocused);
             atlas.drawBorder(batch, leftX, btnY, btnW, btnH, 1.5f, uiTheme.accent);
-            const float lw = atlas.measureTextWidth(actLabel, 2.0f);
-            atlas.drawText(batch, actLabel, leftX + (btnW - lw) * 0.5f, btnY + 15.0f, 2.0f, uiTheme.textPrimary);
+            const float lw = atlas.measureTextWidth(actLabel, fontScale(2.0f));
+            atlas.drawText(batch, actLabel, leftX + (btnW - lw) * 0.5f, btnY + 15.0f, fontScale(2.0f), uiTheme.textPrimary);
 
             const std::string doneLabel = "EXIT SELECT";
             atlas.drawRect(batch, rightX, btnY, btnW, btnH, uiTheme.actionIdle);
             atlas.drawBorder(batch, rightX, btnY, btnW, btnH, 1.5f, uiTheme.panelBorder);
-            const float rw = atlas.measureTextWidth(doneLabel, 2.0f);
-            atlas.drawText(batch, doneLabel, rightX + (btnW - rw) * 0.5f, btnY + 15.0f, 2.0f, uiTheme.textSecondary);
+            const float rw = atlas.measureTextWidth(doneLabel, fontScale(2.0f));
+            atlas.drawText(batch, doneLabel, rightX + (btnW - rw) * 0.5f, btnY + 15.0f, fontScale(2.0f), uiTheme.textSecondary);
         } else if (!ctrl.clipboard().empty()) {
             const bool isCut = ctrl.clipboard().mode == ClipboardMode::Cut;
             const std::string pasteLabel = (isCut ? "MOVE HERE (" : "PASTE HERE (") +
                 std::to_string(ctrl.clipboard().items.size()) + ")";
             atlas.drawRect(batch, leftX, btnY, btnW, btnH, uiTheme.actionActive);
             atlas.drawBorder(batch, leftX, btnY, btnW, btnH, 1.5f, isCut ? uiTheme.accentWarm : uiTheme.success);
-            const float lw = atlas.measureTextWidth(pasteLabel, 2.0f);
-            atlas.drawText(batch, pasteLabel, leftX + (btnW - lw) * 0.5f, btnY + 15.0f, 2.0f, uiTheme.textPrimary);
+            const float lw = atlas.measureTextWidth(pasteLabel, fontScale(2.0f));
+            atlas.drawText(batch, pasteLabel, leftX + (btnW - lw) * 0.5f, btnY + 15.0f, fontScale(2.0f), uiTheme.textPrimary);
 
             const std::string clrLabel = "CLEAR";
             atlas.drawRect(batch, rightX, btnY, btnW, btnH, uiTheme.actionIdle);
             atlas.drawBorder(batch, rightX, btnY, btnW, btnH, 1.5f, uiTheme.panelBorder);
-            const float rw = atlas.measureTextWidth(clrLabel, 2.0f);
-            atlas.drawText(batch, clrLabel, rightX + (btnW - rw) * 0.5f, btnY + 15.0f, 2.0f, uiTheme.textSecondary);
+            const float rw = atlas.measureTextWidth(clrLabel, fontScale(2.0f));
+            atlas.drawText(batch, clrLabel, rightX + (btnW - rw) * 0.5f, btnY + 15.0f, fontScale(2.0f), uiTheme.textSecondary);
         }
     }
 
@@ -1330,7 +1366,7 @@ namespace kitfs::ui {
         atlas.drawRect(batch, x, y, w, 2.0f, uiTheme.panelBorder);
 
         const float pad = layout.pad;
-        const float scale = layout.phone ? 1.8f : 2.0f;
+        const float scale = fontScale(layout.phone ? 1.8f : 2.0f);
         const float textY = y + (h - 7.0f * scale) * 0.5f;
         if (ctrl.toast()) {
             kit2d::Color col = uiTheme.textPrimary;
@@ -1340,7 +1376,7 @@ namespace kitfs::ui {
                 case StatusToast::Severity::Error: col = uiTheme.danger; break;
                 case StatusToast::Severity::Info: col = uiTheme.accent; break;
             }
-            atlas.drawText(batch, ctrl.toast()->text, x + pad, textY, scale, col, w - pad * 2.0f);
+            atlas.drawText(batch, ctrl.toast()->text, x + pad, textY, fontScale(scale), col, w - pad * 2.0f);
             return;
         }
 
@@ -1357,7 +1393,7 @@ namespace kitfs::ui {
                         : (ctrl.mode() == BrowserMode::SelectDirectory)
                             ? "UP/DOWN Move   |   OK Set Folder / Enter Dir   |   RIGHT Actions   |   BACK Up"
                             : "UP/DOWN Move   |   OK Open   |   RIGHT Actions   |   BACK Up";
-        atlas.drawText(batch, legend, x + pad, textY, scale, uiTheme.textSecondary, w - pad * 2.0f);
+        atlas.drawText(batch, legend, x + pad, textY, fontScale(scale), uiTheme.textSecondary, w - pad * 2.0f);
     }
 
     void BrowserView::renderContextMenuModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const {
@@ -1370,10 +1406,11 @@ namespace kitfs::ui {
         atlas.drawRect(batch, bx, by, bw, bh, uiTheme.modalScrim);
 
         const float mw = std::min(560.0f, bw - 32.0f);
-        constexpr float headerPart = 88.0f;
-        constexpr float itemH = 50.0f;
-        constexpr float itemGap = 8.0f;
-        constexpr float cancelH = 48.0f;
+        const bool compact = menu.items.size() > 6;
+        const float headerPart = compact ? 80.0f : 88.0f;
+        const float itemH = compact ? 44.0f : 50.0f;
+        const float itemGap = compact ? 6.0f : 8.0f;
+        const float cancelH = compact ? 44.0f : 48.0f;
         constexpr float bottomPad = 18.0f;
         const float mh = std::min(
             bh - 32.0f,
@@ -1388,11 +1425,12 @@ namespace kitfs::ui {
         // Mobile bottom-sheet handle pill
         atlas.drawRect(batch, mx + (mw - 56.0f) * 0.5f, my + 10.0f, 56.0f, 4.0f, uiTheme.panelBorder);
 
-        atlas.drawText(batch, menu.title, mx + 22.0f, my + 26.0f, 2.2f, uiTheme.textPrimary, mw - 44.0f);
+        atlas.drawText(batch, menu.title, mx + 22.0f, my + 24.0f, fontScale(2.2f), uiTheme.textPrimary, mw - 44.0f);
         if (!menu.subtitle.empty()) {
-            atlas.drawText(batch, menu.subtitle, mx + 22.0f, my + 56.0f, 1.7f, uiTheme.textSecondary, mw - 44.0f);
+            atlas.drawText(batch, menu.subtitle, mx + 22.0f, my + (compact ? 52.0f : 56.0f), fontScale(1.7f), uiTheme.textSecondary, mw - 44.0f);
         }
 
+        const float textScale = fontScale(compact ? 1.85f : 2.0f);
         for (int i = 0; i < static_cast<int>(menu.items.size()); ++i) {
             const auto& item = menu.items[static_cast<std::size_t>(i)];
             const bool focused = (i == menu.selectedIndex);
@@ -1412,15 +1450,17 @@ namespace kitfs::ui {
             const kit2d::Color fg = focused ? uiTheme.textPrimary
                 : item.activeToggle         ? activeCol
                                             : uiTheme.textPrimary;
-            atlas.drawIcon(batch, iconForAction(item.action), mx + 34.0f, iy + 14.0f, 22.0f, fg);
-            atlas.drawText(batch, item.label, mx + 68.0f, iy + 18.0f, 2.0f, fg, mw - 104.0f);
+            atlas.drawIcon(batch, iconForAction(item.action), mx + 34.0f, iy + (itemH - 22.0f) * 0.5f, 22.0f, fg);
+            atlas.drawText(
+                batch, item.label, mx + 68.0f, iy + (itemH - 7.0f * textScale) * 0.5f, fontScale(textScale), fg, mw - 104.0f
+            );
         }
 
         const float cancelY = my + headerPart + static_cast<float>(menu.items.size()) * (itemH + itemGap) + 8.0f;
         atlas.drawRect(batch, mx + 18.0f, cancelY, mw - 36.0f, cancelH, uiTheme.inputBg);
         atlas.drawBorder(batch, mx + 18.0f, cancelY, mw - 36.0f, cancelH, 1.0f, uiTheme.panelBorder);
-        const float cw = atlas.measureTextWidth("CANCEL", 2.0f);
-        atlas.drawText(batch, "CANCEL", mx + (mw - cw) * 0.5f, cancelY + 17.0f, 2.0f, uiTheme.textSecondary);
+        const float cw = atlas.measureTextWidth("CANCEL", fontScale(2.0f));
+        atlas.drawText(batch, "CANCEL", mx + (mw - cw) * 0.5f, cancelY + (cancelH - 14.0f) * 0.5f, fontScale(2.0f), uiTheme.textSecondary);
     }
 
     void BrowserView::renderConflictModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const {
@@ -1440,15 +1480,15 @@ namespace kitfs::ui {
         atlas.drawRect(batch, mx, my, mw, mh, uiTheme.modalBg);
         atlas.drawBorder(batch, mx, my, mw, mh, 2.0f, uiTheme.accentWarm);
 
-        atlas.drawText(batch, "PASTE CONFLICT DETECTED", mx + 24.0f, my + 20.0f, 2.5f, uiTheme.accentWarm);
+        atlas.drawText(batch, "PASTE CONFLICT DETECTED", mx + 24.0f, my + 20.0f, fontScale(2.5f), uiTheme.accentWarm);
         const std::string summary = std::to_string(dlg.conflicts.size()) +
             " item(s) already exist in " + dlg.destinationDirectory.displayString();
-        atlas.drawText(batch, summary, mx + 24.0f, my + 56.0f, 2.0f, uiTheme.textPrimary, mw - 48.0f);
+        atlas.drawText(batch, summary, mx + 24.0f, my + 56.0f, fontScale(2.0f), uiTheme.textPrimary, mw - 48.0f);
 
         if (!dlg.conflicts.empty()) {
             atlas.drawText(
                 batch, "First conflict: " + dlg.conflicts.front().name,
-                mx + 24.0f, my + 84.0f, 1.8f, uiTheme.textSecondary, mw - 48.0f
+                mx + 24.0f, my + 84.0f, fontScale(1.8f), uiTheme.textSecondary, mw - 48.0f
             );
         }
 
@@ -1465,11 +1505,11 @@ namespace kitfs::ui {
                 focused ? uiTheme.accent : uiTheme.panelBorder
             );
             atlas.drawText(
-                batch, choice.label, mx + 38.0f, cy + 8.0f, 2.0f,
+                batch, choice.label, mx + 38.0f, cy + 8.0f, fontScale(2.0f),
                 focused ? uiTheme.textPrimary : uiTheme.textSecondary
             );
             atlas.drawText(
-                batch, choice.description, mx + 38.0f, cy + 28.0f, 1.5f, uiTheme.textMuted, mw - 84.0f
+                batch, choice.description, mx + 38.0f, cy + 28.0f, fontScale(1.5f), uiTheme.textMuted, mw - 84.0f
             );
         }
     }
@@ -1483,26 +1523,26 @@ namespace kitfs::ui {
 
         atlas.drawRect(batch, bx, by, bw, bh, uiTheme.modalScrim);
 
-        const float mw = std::min(740.0f, bw - 36.0f);
+        const float mw = std::min(uiTheme.textScale > 0 ? 1080.0f : 740.0f, bw - 36.0f);
         float baseH = 292.0f;
         if (dlg.showDomain) baseH += 54.0f;
         if (dlg.showSaveCredentials) baseH += 46.0f;
         const float mh = dlg.oskOpen ? (baseH + 220.0f) : baseH;
         const float mx = bx + (bw - mw) * 0.5f;
         const float my = std::max(by + 12.0f, by + (bh - mh) * 0.5f);
-        const float labelW = std::min(146.0f, mw * 0.30f);
+        const float labelW = std::min(uiTheme.textScale > 0 ? 260.0f : 146.0f, mw * 0.30f);
 
         atlas.drawRect(batch, mx, my, mw, mh, uiTheme.modalBg);
         atlas.drawBorder(batch, mx, my, mw, mh, 2.0f, uiTheme.accent);
 
         atlas.drawIcon(batch, Icon::Lock, mx + 24.0f, my + 18.0f, 24.0f, uiTheme.accent);
-        atlas.drawText(batch, dlg.title, mx + 58.0f, my + 22.0f, 2.2f, uiTheme.accent, mw - 82.0f);
-        atlas.drawText(batch, dlg.message, mx + 24.0f, my + 56.0f, 1.8f, uiTheme.textSecondary, mw - 48.0f);
+        atlas.drawText(batch, dlg.title, mx + 58.0f, my + 22.0f, fontScale(2.2f), uiTheme.accent, mw - 82.0f);
+        atlas.drawText(batch, dlg.message, mx + 24.0f, my + 56.0f, fontScale(1.8f), uiTheme.textSecondary, mw - 48.0f);
 
         auto drawField = [&](float fy, const char* label, const std::string& val, bool masked,
                              CredentialsDialogState::Field field) {
             const bool focused = !dlg.oskOpen && dlg.focusedField == field;
-            atlas.drawText(batch, label, mx + 24.0f, fy + 12.0f, 2.0f, uiTheme.textSecondary, labelW - 8.0f);
+            atlas.drawText(batch, label, mx + 24.0f, fy + 12.0f, fontScale(2.0f), uiTheme.textSecondary, labelW - 8.0f);
             const float fx = mx + 24.0f + labelW;
             const float fw = mw - 48.0f - labelW;
             atlas.drawRect(batch, fx, fy, fw, 40.0f, uiTheme.inputBg);
@@ -1513,7 +1553,7 @@ namespace kitfs::ui {
             std::string display = masked ? std::string(val.size(), '*') : val;
             if (focused)
                 display.push_back('_');
-            atlas.drawText(batch, display, fx + 12.0f, fy + 13.0f, 2.0f, uiTheme.textPrimary, fw - 24.0f);
+            atlas.drawText(batch, display, fx + 12.0f, fy + (uiTheme.textScale > 0 ? 6.0f : 13.0f), fontScale(2.0f), uiTheme.textPrimary, fw - 24.0f);
         };
 
         float curY = my + 94.0f;
@@ -1544,9 +1584,9 @@ namespace kitfs::ui {
             atlas.drawText(
                 batch,
                 dlg.saveCredentials
-                    ? "Save credentials for automatic reconnect  [ON]"
-                    : "Save credentials for automatic reconnect  [OFF]",
-                mx + 68.0f, curY + 12.0f, 1.8f,
+                    ? (uiTheme.textScale > 0 ? "SAVE LOGIN [ON]" : "Save credentials for automatic reconnect  [ON]")
+                    : (uiTheme.textScale > 0 ? "SAVE LOGIN [OFF]" : "Save credentials for automatic reconnect  [OFF]"),
+                mx + 68.0f, curY + 12.0f, fontScale(1.8f),
                 focused ? uiTheme.textPrimary : (dlg.saveCredentials ? uiTheme.success : uiTheme.textSecondary),
                 mw - 104.0f
             );
@@ -1562,21 +1602,21 @@ namespace kitfs::ui {
             connectFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
         atlas.drawBorder(batch, mx + 24.0f, curY + 8.0f, btnW, 46.0f, connectFocus ? 2.0f : 1.0f,
             connectFocus ? uiTheme.success : uiTheme.panelBorder);
-        atlas.drawText(batch, "CONNECT & RETRY", mx + 44.0f, curY + 23.0f, 2.0f,
+        atlas.drawText(batch, "CONNECT & RETRY", mx + 44.0f, curY + (uiTheme.textScale > 0 ? 17.0f : 23.0f), fontScale(2.0f),
             connectFocus ? uiTheme.success : uiTheme.textPrimary);
 
         atlas.drawRect(batch, mx + 44.0f + btnW, curY + 8.0f, btnW, 46.0f,
             cancelFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
         atlas.drawBorder(batch, mx + 44.0f + btnW, curY + 8.0f, btnW, 46.0f, cancelFocus ? 2.0f : 1.0f,
             cancelFocus ? uiTheme.danger : uiTheme.panelBorder);
-        atlas.drawText(batch, "CANCEL", mx + 64.0f + btnW, curY + 23.0f, 2.0f,
+        atlas.drawText(batch, "CANCEL", mx + 64.0f + btnW, curY + (uiTheme.textScale > 0 ? 17.0f : 23.0f), fontScale(2.0f),
             cancelFocus ? uiTheme.danger : uiTheme.textSecondary);
 
         // Optional TV On-Screen Keyboard
         if (dlg.oskOpen) {
             const float oskY = curY + 72.0f;
             const auto& rows = BrowserController::oskRows(dlg.oskUpper);
-            constexpr float keyH = 34.0f;
+            const float keyH = uiTheme.textScale > 0 ? 42.0f : 34.0f;
             constexpr float keyGap = 4.0f;
 
             for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
@@ -1591,7 +1631,7 @@ namespace kitfs::ui {
                     atlas.drawBorder(batch, kx, ky, keyW, keyH, kf ? 2.0f : 1.0f,
                         kf ? uiTheme.accent : uiTheme.panelBorder);
                     std::string ch(1, rowStr[static_cast<std::size_t>(c)]);
-                    atlas.drawText(batch, ch, kx + (keyW - 10.0f) * 0.5f, ky + 10.0f, 2.0f,
+                    atlas.drawText(batch, ch, kx + (keyW - atlas.measureTextWidth(ch, fontScale(2.0f))) * 0.5f, ky + (uiTheme.textScale > 0 ? 7.0f : 10.0f), fontScale(2.0f),
                         kf ? uiTheme.textPrimary : uiTheme.textSecondary);
                 }
             }
@@ -1607,8 +1647,7 @@ namespace kitfs::ui {
                 atlas.drawRect(batch, kx, utilY, utilW, keyH, kf ? uiTheme.actionFocused : uiTheme.actionIdle);
                 atlas.drawBorder(batch, kx, utilY, utilW, keyH, kf ? 2.0f : 1.0f,
                     kf ? uiTheme.accent : uiTheme.panelBorder);
-                atlas.drawText(batch, utilLabels[static_cast<std::size_t>(c)], kx + 14.0f, utilY + 10.0f,
-                    2.0f, kf ? uiTheme.textPrimary : uiTheme.textSecondary);
+                atlas.drawText(batch, utilLabels[static_cast<std::size_t>(c)], kx + 14.0f, utilY + 10.0f, fontScale(2.0f), kf ? uiTheme.textPrimary : uiTheme.textSecondary);
             }
         }
     }
@@ -1636,25 +1675,25 @@ namespace kitfs::ui {
         atlas.drawRect(batch, mx, my, mw, mh, uiTheme.modalBg);
         atlas.drawBorder(batch, mx, my, mw, mh, 2.0f, uiTheme.accent);
 
-        atlas.drawText(batch, dlg.title, mx + 26.0f, my + 22.0f, 2.4f, uiTheme.accent, mw - 120.0f);
+        atlas.drawText(batch, dlg.title, mx + 26.0f, my + 22.0f, fontScale(2.4f), uiTheme.accent, mw - 120.0f);
 
         if (dlg.determinate) {
             const int pct = std::clamp(static_cast<int>(dlg.progress01 * 100.0f + 0.5f), 0, 100);
             const std::string pctText = std::to_string(pct) + "%";
-            const float pw = atlas.measureTextWidth(pctText, 2.4f);
-            atlas.drawText(batch, pctText, mx + mw - 26.0f - pw, my + 22.0f, 2.4f, uiTheme.textPrimary);
+            const float pw = atlas.measureTextWidth(pctText, fontScale(2.4f));
+            atlas.drawText(batch, pctText, mx + mw - 26.0f - pw, my + 22.0f, fontScale(2.4f), uiTheme.textPrimary);
         } else {
             char secBuf[24] {};
             std::snprintf(secBuf, sizeof(secBuf), "%.1fs", dlg.elapsedSeconds);
-            const float sw = atlas.measureTextWidth(secBuf, 2.0f);
-            atlas.drawText(batch, secBuf, mx + mw - 26.0f - sw, my + 25.0f, 2.0f, uiTheme.textMuted);
+            const float sw = atlas.measureTextWidth(secBuf, fontScale(2.0f));
+            atlas.drawText(batch, secBuf, mx + mw - 26.0f - sw, my + 25.0f, fontScale(2.0f), uiTheme.textMuted);
         }
 
         if (!dlg.targetLabel.empty()) {
-            atlas.drawText(batch, dlg.targetLabel, mx + 26.0f, my + 58.0f, 1.8f, uiTheme.textSecondary, mw - 52.0f);
+            atlas.drawText(batch, dlg.targetLabel, mx + 26.0f, my + 58.0f, fontScale(1.8f), uiTheme.textSecondary, mw - 52.0f);
         }
         if (!dlg.currentItem.empty()) {
-            atlas.drawText(batch, dlg.currentItem, mx + 26.0f, my + 84.0f, 1.8f, uiTheme.textPrimary, mw - 52.0f);
+            atlas.drawText(batch, dlg.currentItem, mx + 26.0f, my + 84.0f, fontScale(1.8f), uiTheme.textPrimary, mw - 52.0f);
         }
 
         // Progress bar track
@@ -1677,12 +1716,12 @@ namespace kitfs::ui {
                 filesStr = "File " + std::to_string(shownFile) + " of " + std::to_string(dlg.totalFiles);
             }
             if (!filesStr.empty()) {
-                atlas.drawText(batch, filesStr, barX, barY + 32.0f, 1.8f, uiTheme.textSecondary);
+                atlas.drawText(batch, filesStr, barX, barY + 32.0f, fontScale(1.8f), uiTheme.textSecondary);
             }
             if (dlg.totalBytes > 0) {
                 const std::string bytesStr = formatFileSize(dlg.bytesCompleted) + " / " + formatFileSize(dlg.totalBytes);
-                const float bwBytes = atlas.measureTextWidth(bytesStr, 1.8f);
-                atlas.drawText(batch, bytesStr, barX + barW - bwBytes, barY + 32.0f, 1.8f, uiTheme.textSecondary);
+                const float bwBytes = atlas.measureTextWidth(bytesStr, fontScale(1.8f));
+                atlas.drawText(batch, bytesStr, barX + barW - bwBytes, barY + 32.0f, fontScale(1.8f), uiTheme.textSecondary);
             }
         } else {
             // Smooth animated indeterminate progress indicator (glides continuously at 60 FPS)
@@ -1701,9 +1740,11 @@ namespace kitfs::ui {
             atlas.drawBorder(batch, btnX, btnY, btnW, 42.0f, 2.0f, uiTheme.danger);
             const std::string btnText = dlg.cancelRequested
                 ? "CANCELLING..."
-                : (dlg.determinate ? "CANCEL TRANSFER" : "CANCEL");
-            const float tw = atlas.measureTextWidth(btnText, 2.0f);
-            atlas.drawText(batch, btnText, btnX + (btnW - tw) * 0.5f, btnY + 14.0f, 2.0f, uiTheme.textPrimary);
+                : (dlg.kind == BusyOperationKind::Extracting
+                    ? "CANCEL EXTRACT"
+                    : (dlg.determinate ? "CANCEL TRANSFER" : "CANCEL"));
+            const float tw = atlas.measureTextWidth(btnText, fontScale(2.0f));
+            atlas.drawText(batch, btnText, btnX + (btnW - tw) * 0.5f, btnY + 14.0f, fontScale(2.0f), uiTheme.textPrimary);
         }
     }
 

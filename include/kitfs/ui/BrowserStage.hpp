@@ -15,14 +15,16 @@ namespace kitfs::ui {
             FileSystem& fileSystem,
             Theme theme = {},
             float worldWidth = 1280.0f,
-            float worldHeight = 720.0f
+            float worldHeight = 720.0f,
+            BrowserOptions options = {}
         );
 
         BrowserStage(
             FileSystem& fileSystem,
             Theme theme = {},
             float worldWidth = 1280.0f,
-            float worldHeight = 720.0f
+            float worldHeight = 720.0f,
+            BrowserOptions options = {}
         );
 
         void prepare() override;

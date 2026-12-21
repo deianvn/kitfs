@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Archive.hpp"
 #include "Backend.hpp"
 #include "Credentials.hpp"
 #include "Discovery.hpp"

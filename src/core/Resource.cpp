@@ -221,10 +221,33 @@ namespace kitfs {
         return Resource(fileSystem, destinationDirectory.uri().child(name()));
     }
 
-    Result<MaterializedFile> Resource::materializeToLocalFile() const {
+    Result<MaterializedFile> Resource::materializeToLocalFile(const std::filesystem::path& cacheDirectory) const {
         if (auto v = requireValid(); !v)
             return v.error();
-        return fileSystem->materializeToLocalFile(resourceUri);
+        return fileSystem->materializeToLocalFile(resourceUri, cacheDirectory);
+    }
+
+    bool Resource::isArchive() const noexcept {
+        return valid() && isSupportedArchiveName(resourceUri.filename());
+    }
+
+    Result<std::vector<ArchiveEntryInfo>> Resource::listArchiveEntries(
+        std::optional<TextEncoding> encodingOverride
+    ) const {
+        if (auto v = requireValid(); !v)
+            return v.error();
+        return kitfs::listArchiveEntries(*fileSystem, resourceUri, encodingOverride);
+    }
+
+    Result<ArchiveExtractResult> Resource::extractTo(
+        const Resource& destinationDirectory,
+        const ArchiveExtractOptions& options
+    ) const {
+        if (auto v = requireValid(); !v)
+            return v.error();
+        if (!destinationDirectory.valid())
+            return Error::make(ErrorCode::InvalidArgument, "Destination directory resource is invalid");
+        return kitfs::extractArchive(*fileSystem, resourceUri, destinationDirectory.uri(), options);
     }
 
 } // namespace kitfs

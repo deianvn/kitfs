@@ -8,6 +8,81 @@ It gives host applications two things through one cohesive API:
 
 ---
 
+## Browser action flags, custom actions and file filters
+
+Pass `BrowserOptions` to `BrowserController(fs, options)`,
+`BrowserView(fs, theme, options)`, or as the last `BrowserStage` argument.
+Existing callers keep all built-in actions. The TV rail and phone action sheet
+use the same policy; disabled action groups cannot be invoked through the controller.
+
+```cpp
+using namespace kitfs::ui;
+BrowserOptions options;
+options.actions = Actions::CLIPBOARD | Actions::SELECT | Actions::ARCHIVE |
+                  Actions::OPEN_WITH | Actions::FAVOURITES | Actions::COPY_PATH;
+options.filter = Filter::VIDEO | Filter::IMAGE; // Or Filter::AVI alone.
+BrowserView files(fs, {}, std::move(options));
+```
+
+`CLIPBOARD` covers Copy/Cut/Paste. `ARCHIVE` adds Compress to ZIP and the existing
+ZIP/RAR extraction actions. `OPEN_WITH` requires `onOpenWith`; `RUN` requires
+both `onRun` and a platform-specific `canRun(Resource)` predicate. KitFS routes
+these callbacks through its normal authentication flow; the adopting application
+decides how to open a chooser, install an APK, or run a supported executable.
+No launch occurs simply because a file appears in the list.
+FileBlast prepares remote APKs on a background worker in its private cache before
+opening the system installer; normal remote browsing and playback stay streamed.
+
+To provide an application-specific menu, disable the built-ins and register
+custom actions in their desired display order:
+
+```cpp
+BrowserOptions options;
+options.actions = Actions::NONE;
+options.filter = Filter::VIDEO;
+options.customActions = {
+    {"play", "Play", [&](kitfs::Resource file) { play(file); }},
+    {"restart", "Play from Beginning", [&](kitfs::Resource file) { playFromBeginning(file); }}
+};
+BrowserController browser(fs, std::move(options));
+```
+
+Each custom action has a unique ID, label and handler, plus optional file/folder
+targeting, extension filters, visibility and enabled predicates. IDs remain stable
+when an authentication prompt retries an action. `setActions`, `setCustomActions`
+and `setFileFilter` can update a browser at runtime. An empty action set removes
+the TV rail. Custom actions appear on both TV and phone.
+
+Filters combine with `|`. Groups include `VIDEO`, `IMAGE`/`IMAGES`, `AUDIO`,
+`ARCHIVE`, `SUBTITLE`, `DOCUMENT` and `EXECUTABLE`; formats include `AVI`, `MP4`,
+`MKV`, `JPEG`, `PNG`, `ZIP`, `RAR`, `SRT`, `APK`, and others in
+`BrowserOptions.hpp`. Matching ignores extension case. To add formats, use
+`FileFilter{Filter::NONE, {"nes", ".fds", "zip"}}`. `ALL` shows every file and
+`NONE` hides files. Directories and parent/source navigation remain available.
+Changing a filter reuses the loaded directory listing rather than fetching it again.
+
+ZIP creation uses streaming DEFLATE, preserves Unicode names and empty folders,
+reports progress, supports cancellation, and never overwrites an existing archive.
+The UI chooses a numbered filename on collisions. The initial writer supports
+classic ZIP limits (under 4 GiB per archive and 65,535 entries).
+
+### Smooth fonts and held navigation
+
+When Kit2D is built with `KIT2D_BUILD_TEXT=ON`, KitFS uses `Kit2D::text` and its
+bundled Noto Sans font. Rendered labels are cached as antialiased GPU textures;
+icons still share the compact atlas. `BrowserView::setFont(path, pixelScale)`
+selects another font. The bitmap fallback remains available without SDL3_ttf.
+Android hosts package `kitfs/assets` in their APK assets. The font and dependency
+license notices are included there.
+
+`BrowserView::update(input, dt)` already handles held navigation. Hosts with
+custom event loops send the initial Up/Down command and call
+`controller.setNavigationHeld(-1 / +1 / 0)` with the live state each frame.
+`tick(dt)` repeats after 350 ms, then every 85 ms; releasing stops immediately.
+Avoid forwarding OS repeat events as extra commands when using this API.
+
+---
+
 ## TV vs Phone Controls & UX
 
 `BrowserView` defaults to `LayoutMode::Auto`:
@@ -19,10 +94,10 @@ It gives host applications two things through one cohesive API:
 | Context | Input | Action |
 |---|---|---|
 | **File List** | `Up` / `Down` (D-Pad / Arrows / `W`/`S` / Scroll) | Move strictly vertically through files and folders |
-| **File List** | `Right` (D-Pad Right / Arrow Right / `D` / Right-Click) | **Always** enters the **Actions Rail** (`Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
+| **File List** | `Right` (D-Pad Right / Arrow Right / `D` / Right-Click) | **Always** enters the **Actions Rail** (`Extract`, `Extract (Auto)` for `.zip`/`.rar` files, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
 | **File List** | `Confirm` (`Enter` / `Space` / Gamepad `A` / Click) | Normal mode: open folder or open file (`onOpenFile(Resource)`). **Select mode**: toggle file selection |
 | **File List** | `Back` (`Escape` / `Backspace` / Gamepad `B`) | Exit Select mode (if active), or navigate up to parent folder / Sources |
-| **Actions Rail** | `Right` or `Down` / `Up` | Step through **`Copy` → `Cut` → `Paste` → `Select` → `Favourite` → `Copy Path`** |
+| **Actions Rail** | `Right` or `Down` / `Up` | Step through **`Copy` → `Cut` → `Paste` → `Select` → `Favourite` → `Copy Path`** (with **`Extract` → `Extract (Auto)`** prepended when a `.zip` or `.rar` archive is focused) |
 | **Actions Rail** | `Confirm` | Execute focused action |
 | **Actions Rail** | `Left` or `Back` | Return focus to the exact row in the File List |
 
@@ -33,7 +108,7 @@ It gives host applications two things through one cohesive API:
 | **Tap** a file, folder, mount, or favourite | Open it immediately (or toggle selection when in **Select Mode**) |
 | **Tap `< BACK`** (top-left header) | Navigate up to parent folder / Sources |
 | **Drag vertically** | Scroll the file list smoothly (automatically cancels tap and long-press) |
-| **Hold finger (`~0.45s`)** over any file or folder | Shows a progress bar + haptic buzz and opens the bottom **Context Actions Sheet** (`Copy`, `Cut`, `Paste`, `Select Multiple`, `Add/Remove Favourite`, `Copy Path`, `Cancel`). Releasing after long-press never triggers a stray tap; tap the dimmed backdrop or `CANCEL` to dismiss |
+| **Hold finger (`~0.45s`)** over any file or folder | Shows a progress bar + haptic buzz and opens the bottom **Context Actions Sheet** (`Extract Here` and `Extract (Auto Subfolder)` for `.zip`/`.rar` files, plus `Copy`, `Cut`, `Paste`, `Select Multiple`, `Add/Remove Favourite`, `Copy Path`, `Cancel`). Releasing after long-press never triggers a stray tap; tap the dimmed backdrop or `CANCEL` to dismiss |
 | **Multi-Select** | Hold an item → tap **`Select Multiple`** (pre-selects the held item) → tap additional items → tap **`ACTIONS (N)`** or **`EXIT SELECT`** on the bottom bar |
 | **Paste** | Navigate to target folder → tap **`PASTE HERE (N)`** (or **`CLEAR`**) on the bottom bar, or hold a subfolder → **`Paste`** |
 | **Credentials Sign-In** | Tap Username / Password / Domain to open the touchable on-screen keyboard directly, tap keys, then tap **`CONNECT & RETRY`** |
@@ -47,6 +122,7 @@ It gives host applications two things through one cohesive API:
   - `ConflictPolicy::Fail` — aborts with `ErrorCode::AlreadyExists`.
 - **Folder Favourites**: Pinning a folder via `Favourite` lists it at the top of **Page 1 (Sources)** and persists it via `FileSystem::favourites().enablePersistence(path)`.
 - **Copy Path**: Copies the focused file/folder path or URI and invokes `BrowserCallbacks::onCopyPathToClipboard`.
+- **ZIP & RAR Archive Extraction**: Focus any `.zip` or `.rar` file (Local, SMB, WebDAV, or FTP) to unlock **`Extract`** (extracts directly into the current folder) and **`Extract (Auto Subfolder)`** (inspects entries ignoring `__MACOSX`/`.DS_Store`: extracts directly if the archive already wraps contents in a single top-level folder, or creates `<archive_stem>/` when files are loose) with Zip-Slip path sanitization, non-blocking progress + Cancel, and `Resource::listArchiveEntries()` / `Resource::extractTo()` APIs.
 - **Hidden files**: Dotfiles (`.*`), AppleDouble (`._*`), `.DS_Store`, `Thumbs.db`, and `desktop.ini` are hidden by default (`BrowserController::setShowHiddenFiles(bool)`).
 - **Non-blocking Progress Overlay**: Enable with `BrowserController::setAsyncOperationsEnabled(true)` (on by default in `BrowserStage`) to keep the UI responsive with an animated indeterminate bar for slow remote folder opens and a determinate percentage/file/byte progress bar with **Cancel** for copy/move operations.
 

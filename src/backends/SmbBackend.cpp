@@ -70,11 +70,26 @@ namespace kitfs {
             if (err == ENOTEMPTY)
                 return Error::make(ErrorCode::DirectoryNotEmpty, std::move(msg), err);
             if (err == ECONNRESET || err == EPIPE || err == ENOTCONN || err == ECONNABORTED ||
-                err == ECONNREFUSED || err == EHOSTUNREACH) {
+                err == ECONNREFUSED || err == EHOSTUNREACH || err == ENETUNREACH || err == EBADF ||
+                lower.find("smb2_service") != std::string::npos ||
+                lower.find("broken pipe") != std::string::npos ||
+                lower.find("connection reset") != std::string::npos ||
+                lower.find("connection refused") != std::string::npos ||
+                lower.find("connection aborted") != std::string::npos ||
+                lower.find("not connected") != std::string::npos ||
+                lower.find("bad file descriptor") != std::string::npos ||
+                lower.find("socket") != std::string::npos ||
+                lower.find("eof") != std::string::npos ||
+                lower.find("disconnected") != std::string::npos ||
+                lower.find("status_network") != std::string::npos ||
+                lower.find("status_connection") != std::string::npos) {
                 return Error::make(ErrorCode::Disconnected, std::move(msg), err);
             }
-            if (err == ETIMEDOUT)
+            if (err == ETIMEDOUT ||
+                lower.find("timed out") != std::string::npos ||
+                lower.find("timeout") != std::string::npos) {
                 return Error::make(ErrorCode::Timeout, std::move(msg), err);
+            }
             return Error::make(ErrorCode::IoError, std::move(msg), err);
         }
 
@@ -111,8 +126,14 @@ namespace kitfs {
                     session->ctx, fh, static_cast<std::uint8_t*>(buffer),
                     static_cast<std::uint32_t>(count), cursor
                 );
-                if (rc < 0)
-                    return mapSmb2Error(session->ctx, rc, "SMB read failed");
+                if (rc < 0) {
+                    Error err = mapSmb2Error(session->ctx, rc, "SMB read failed");
+                    if (err.isConnectionError()) {
+                        fh = nullptr;
+                        session->close();
+                    }
+                    return err;
+                }
                 cursor += static_cast<std::uint64_t>(rc);
                 return static_cast<std::size_t>(rc);
             }
@@ -159,8 +180,14 @@ namespace kitfs {
                     session->ctx, fh, static_cast<const std::uint8_t*>(buffer),
                     static_cast<std::uint32_t>(count), cursor
                 );
-                if (rc < 0)
-                    return mapSmb2Error(session->ctx, rc, "SMB write failed");
+                if (rc < 0) {
+                    Error err = mapSmb2Error(session->ctx, rc, "SMB write failed");
+                    if (err.isConnectionError()) {
+                        fh = nullptr;
+                        session->close();
+                    }
+                    return err;
+                }
                 cursor += static_cast<std::uint64_t>(rc);
                 return static_cast<std::size_t>(rc);
             }
@@ -223,6 +250,7 @@ namespace kitfs {
             return Error::make(ErrorCode::IoError, "Failed to allocate libsmb2 context");
 
         smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
+        smb2_set_timeout(ctx, 10);
         if (creds.has_value() && !creds->anonymous) {
             if (!creds->username.empty())
                 smb2_set_user(ctx, creds->username.c_str());
@@ -320,12 +348,15 @@ namespace kitfs {
             };
 
             if (const int rc = smb2_share_enum_async(sess->ctx, SHARE_INFO_1, cb, &state); rc != 0) {
-                return mapSmb2Error(sess->ctx, rc, "SMB share enumeration failed");
+                Error err = mapSmb2Error(sess->ctx, rc, "SMB share enumeration failed");
+                if (err.isConnectionError()) sess->close();
+                return err;
             }
 
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (!state.done) {
                 if (std::chrono::steady_clock::now() >= deadline) {
+                    sess->close();
                     return Error::make(ErrorCode::Timeout, "SMB share enumeration timed out");
                 }
                 pollfd pfd {};
@@ -339,17 +370,22 @@ namespace kitfs {
                 if (prc < 0) {
                     if (errno == EINTR)
                         continue;
-                    return Error::make(ErrorCode::IoError, "SMB poll failed");
+                    sess->close();
+                    return Error::make(ErrorCode::Disconnected, "SMB poll failed");
                 }
                 if (prc == 0 || pfd.revents == 0)
                     continue;
                 if (const int svcRc = smb2_service(sess->ctx, pfd.revents); svcRc < 0) {
-                    return mapSmb2Error(sess->ctx, svcRc, "SMB share enumeration service failed");
+                    Error err = mapSmb2Error(sess->ctx, svcRc, "SMB share enumeration service failed");
+                    sess->close();
+                    return err;
                 }
             }
 
             if (state.status != 0) {
-                return mapSmb2Error(sess->ctx, state.status, "SMB share enumeration failed");
+                Error err = mapSmb2Error(sess->ctx, state.status, "SMB share enumeration failed");
+                if (err.isConnectionError()) sess->close();
+                return err;
             }
 
             std::sort(state.entries.begin(), state.entries.end(), [](const Entry& a, const Entry& b) {
@@ -361,8 +397,11 @@ namespace kitfs {
 
         const std::string rel = toSmbRelativePath(directory);
         smb2dir* dir = smb2_opendir(sess->ctx, rel.c_str());
-        if (!dir)
-            return mapSmb2Error(sess->ctx, -EIO, "SMB opendir failed");
+        if (!dir) {
+            Error err = mapSmb2Error(sess->ctx, -EIO, "SMB opendir failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
 
         std::vector<Entry> entries;
         while (const smb2dirent* ent = smb2_readdir(sess->ctx, dir)) {
@@ -409,8 +448,11 @@ namespace kitfs {
         const std::string rel = toSmbRelativePath(target);
         smb2_stat_64 st {};
         const int rc = smb2_stat(sess->ctx, rel.c_str(), &st);
-        if (rc < 0)
-            return mapSmb2Error(sess->ctx, rc, "SMB stat failed");
+        if (rc < 0) {
+            Error err = mapSmb2Error(sess->ctx, rc, "SMB stat failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
 
         Entry e;
         e.name = target.filename().empty() ? target.smbShare() : target.filename();
@@ -433,12 +475,18 @@ namespace kitfs {
 
         const std::string rel = toSmbRelativePath(target);
         smb2_stat_64 st {};
-        if (const int stRc = smb2_stat(sess->ctx, rel.c_str(), &st); stRc < 0)
-            return mapSmb2Error(sess->ctx, stRc, "SMB stat failed");
+        if (const int stRc = smb2_stat(sess->ctx, rel.c_str(), &st); stRc < 0) {
+            Error err = mapSmb2Error(sess->ctx, stRc, "SMB stat failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
 
         smb2fh* fh = smb2_open(sess->ctx, rel.c_str(), O_RDONLY);
-        if (!fh)
-            return mapSmb2Error(sess->ctx, -EIO, "SMB open read failed");
+        if (!fh) {
+            Error err = mapSmb2Error(sess->ctx, -EIO, "SMB open read failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
 
         return std::unique_ptr<InputStream>(new Smb2InputStream(sess, fh, st.smb2_size));
     }
@@ -461,8 +509,11 @@ namespace kitfs {
             flags |= O_TRUNC;
 
         smb2fh* fh = smb2_open(sess->ctx, rel.c_str(), flags);
-        if (!fh)
-            return mapSmb2Error(sess->ctx, -EIO, "SMB open write failed");
+        if (!fh) {
+            Error err = mapSmb2Error(sess->ctx, -EIO, "SMB open write failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
 
         return std::unique_ptr<OutputStream>(new Smb2OutputStream(sess, fh));
     }
@@ -486,8 +537,11 @@ namespace kitfs {
             return Error::make(ErrorCode::Disconnected, "SMB session not connected");
 
         const int rc = smb2_mkdir(sess->ctx, toSmbRelativePath(directory).c_str());
-        if (rc < 0)
-            return mapSmb2Error(sess->ctx, rc, "SMB mkdir failed");
+        if (rc < 0) {
+            Error err = mapSmb2Error(sess->ctx, rc, "SMB mkdir failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
         return Result<void>::success();
     }
 
@@ -504,8 +558,11 @@ namespace kitfs {
         const std::string rel = toSmbRelativePath(target);
         const int rc = isDirectory ? smb2_rmdir(sess->ctx, rel.c_str())
                                    : smb2_unlink(sess->ctx, rel.c_str());
-        if (rc < 0)
-            return mapSmb2Error(sess->ctx, rc, "SMB remove failed");
+        if (rc < 0) {
+            Error err = mapSmb2Error(sess->ctx, rc, "SMB remove failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
         return Result<void>::success();
     }
 
@@ -522,8 +579,11 @@ namespace kitfs {
         const int rc = smb2_rename(
             sess->ctx, toSmbRelativePath(source).c_str(), toSmbRelativePath(destination).c_str()
         );
-        if (rc < 0)
-            return mapSmb2Error(sess->ctx, rc, "SMB rename failed");
+        if (rc < 0) {
+            Error err = mapSmb2Error(sess->ctx, rc, "SMB rename failed");
+            if (err.isConnectionError()) sess->close();
+            return err;
+        }
         return Result<void>::success();
     }
 

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Archive.hpp"
 #include "Stream.hpp"
 #include "Types.hpp"
 #include "Uri.hpp"
@@ -94,7 +95,17 @@ namespace kitfs {
 
         // Transparently provides a local filesystem path (direct for local files,
         // downloaded temp file for FTP/WebDAV/SMB).
-        Result<MaterializedFile> materializeToLocalFile() const;
+        Result<MaterializedFile> materializeToLocalFile(const std::filesystem::path& cacheDirectory = {}) const;
+
+        // ZIP & RAR archive inspection and extraction (works for local and remote resources).
+        bool isArchive() const noexcept;
+        Result<std::vector<ArchiveEntryInfo>> listArchiveEntries(
+            std::optional<TextEncoding> encodingOverride = std::nullopt
+        ) const;
+        Result<ArchiveExtractResult> extractTo(
+            const Resource& destinationDirectory,
+            const ArchiveExtractOptions& options = {}
+        ) const;
 
         bool operator==(const Resource& other) const noexcept {
             return fileSystem == other.fileSystem && resourceUri == other.resourceUri;

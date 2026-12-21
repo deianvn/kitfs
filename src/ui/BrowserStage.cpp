@@ -7,10 +7,11 @@ namespace kitfs::ui {
         FileSystem& fileSystem,
         Theme theme,
         float worldWidth,
-        float worldHeight
+        float worldHeight,
+        BrowserOptions options
     )
         : Stage(application, kit2d::Viewport { worldWidth, worldHeight, kit2d::Viewport::Fit }),
-          browserView(fileSystem, theme),
+          browserView(fileSystem, theme, std::move(options)),
           stageWidth(static_cast<int>(worldWidth)),
           stageHeight(static_cast<int>(worldHeight)) {}
 
@@ -18,10 +19,11 @@ namespace kitfs::ui {
         FileSystem& fileSystem,
         Theme theme,
         float worldWidth,
-        float worldHeight
+        float worldHeight,
+        BrowserOptions options
     )
         : Stage(kit2d::Viewport { worldWidth, worldHeight, kit2d::Viewport::Fit }),
-          browserView(fileSystem, theme),
+          browserView(fileSystem, theme, std::move(options)),
           stageWidth(static_cast<int>(worldWidth)),
           stageHeight(static_cast<int>(worldHeight)) {}
 
