@@ -583,6 +583,20 @@ KITFS_TEST(ZipExtractHereAutoSubfolderCp1251AndZipSlipSafety) {
     CHECK_EQ(destCp.child("Привет.txt").readText().value(), std::string("Cyrillic ZIP content"));
 }
 
+KITFS_TEST(TruncatedRar5FileHeaderIsNotAnEmptyListing) {
+    TempDir tmp;
+    FileSystem fs;
+    auto file = fs.localResource(tmp.root / "truncated.rar");
+    // A complete RAR5 block containing only the file block type and flags.
+    const std::vector<std::uint8_t> bytes {
+        0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00,
+        0, 0, 0, 0, 2, 2, 0
+    };
+    CHECK(file.writeAll(bytes));
+    const auto entries = file.listArchiveEntries();
+    CHECK(!entries && entries.error().code == ErrorCode::InvalidArgument);
+}
+
 KITFS_TEST(Rar5AndRar4ListingExtractHereAndAutoSubfolder) {
     TempDir tmp;
     FileSystem fs;

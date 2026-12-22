@@ -72,6 +72,7 @@ namespace kitfs {
         ) override;
 
     private:
+        static std::string toHttpUrl(const Uri& uri, bool trailingSlash);
         Result<std::vector<Entry>> propfind(
             const Uri& target,
             int depth,

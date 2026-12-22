@@ -13,18 +13,16 @@ namespace kitfs::ui {
         BrowserStage(
             kit2d::Application& application,
             FileSystem& fileSystem,
-            Theme theme = {},
+            BrowserConfig config = {},
             float worldWidth = 1280.0f,
-            float worldHeight = 720.0f,
-            BrowserOptions options = {}
+            float worldHeight = 720.0f
         );
 
         BrowserStage(
             FileSystem& fileSystem,
-            Theme theme = {},
+            BrowserConfig config = {},
             float worldWidth = 1280.0f,
-            float worldHeight = 720.0f,
-            BrowserOptions options = {}
+            float worldHeight = 720.0f
         );
 
         void prepare() override;

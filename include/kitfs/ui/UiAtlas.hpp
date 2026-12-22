@@ -32,15 +32,10 @@ namespace kitfs::ui {
         Star,
         Link,
         Archive,
+        Trash,
+        Restore,
         Count
     };
-
-    // UTF-8 helpers & shared 5x7 glyph lookup (ASCII + Cyrillic + Greek + Latin-Extended + punctuation).
-    // Adopting apps (MovieBlast, RetroBlast, etc.) can call these directly for consistent Unicode HUD rendering.
-    char32_t decodeNextUtf8(std::string_view text, std::size_t& offset) noexcept;
-    std::size_t countUtf8Codepoints(std::string_view text) noexcept;
-    std::string truncateUtf8(std::string_view text, std::size_t maxCodepoints);
-    const std::array<std::uint8_t, 7>& lookupGlyph5x7(char32_t codepoint) noexcept;
 
     // Procedural single-texture UI atlas (5x7 ASCII + Cyrillic + Greek font + crisp pixel icons + 1x1 white pixel).
     // Uses only kit2d::Texture::createSolid + kit2d::Graphics::setTarget, requiring zero external
@@ -94,7 +89,7 @@ namespace kitfs::ui {
             float maxWidth = -1.0f
         ) const;
 
-        float measureTextWidth(std::string_view text, float scale) const noexcept;
+        float measureTextWidth(std::string_view text, float scale) const;
         static constexpr float lineHeight(float scale) noexcept { return 7.0f * scale; }
 
     private:

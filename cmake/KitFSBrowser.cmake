@@ -1,0 +1,26 @@
+if(TARGET Kit2D::scene)
+    return()
+endif()
+
+if(NOT KITFS_KIT2D_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d/CMakeLists.txt")
+    set(KITFS_KIT2D_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d")
+endif()
+
+if(NOT KITFS_KIT2D_SOURCE_DIR)
+    find_package(Kit2D 0.7.1 CONFIG REQUIRED)
+    return()
+endif()
+
+if(NOT EXISTS "${KITFS_KIT2D_SOURCE_DIR}/include/kit2d/core/Events.hpp")
+    message(FATAL_ERROR "Use Kit2D >= 0.7.1: set KITFS_KIT2D_SOURCE_DIR to its checkout.")
+endif()
+
+function(kitfs_add_kit2d)
+    set(BUILD_TESTING OFF)
+    set(KIT2D_BUILD_EXAMPLE OFF)
+    set(KIT2D_BUILD_ATLAS OFF)
+    set(KIT2D_BUILD_COLLISION_EDITOR OFF)
+    set(KIT2D_EXTENDED_IMAGES OFF)
+    add_subdirectory("${KITFS_KIT2D_SOURCE_DIR}" kit2d-build)
+endfunction()
+kitfs_add_kit2d()

@@ -44,8 +44,7 @@ namespace kitfs {
     };
 
     // Protocol-agnostic handle to any file or directory managed by KitFS.
-    // Host applications (like RetroBlast) only interact with Resource and never need to know
-    // whether the backing storage is local, WebDAV, FTP, or SMB.
+    // The owning FileSystem must outlive this handle and any asynchronous work using it.
     class Resource {
     public:
         Resource() = default;
@@ -80,7 +79,10 @@ namespace kitfs {
         Result<void> writeText(std::string_view text, WriteMode mode = WriteMode::Truncate) const;
 
         Result<void> mkdir(bool recursive = true) const;
+        // Permanent deletion. UI callers must obtain confirmation themselves.
         Result<void> remove(bool recursive = false) const;
+        // Local OS recycle bin only. Never falls back to permanent deletion.
+        Result<void> moveToRecycleBin() const;
         Result<Resource> rename(std::string_view newName) const;
 
         // Copies or moves this resource INTO destinationDirectory (creating destinationDirectory/name()).

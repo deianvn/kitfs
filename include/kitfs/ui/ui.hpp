@@ -1,6 +1,7 @@
 #pragma once
 
-#include "BitmapFont.hpp"
+#include "UiAtlas.hpp"
+#include "BrowserConfig.hpp"
 #include "BrowserController.hpp"
 #include "BrowserOptions.hpp"
 #include "BrowserStage.hpp"

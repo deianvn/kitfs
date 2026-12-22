@@ -1,10 +1,8 @@
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,235 +17,24 @@
 #include "kitfs/Types.hpp"
 #include "kitfs/Uri.hpp"
 #include "BrowserOptions.hpp"
+#include "BrowserCallbacks.hpp"
+#include "BrowserState.hpp"
 
 namespace kitfs::ui {
 
-    enum class BrowserMode {
-        BrowseFiles,
-        SelectDirectory
-    };
-
-    enum class FocusPane {
-        FileList,
-        ActionsRail,
-        ContextMenu,
-        ConflictModal,
-        CredentialsModal,
-        BusyModal
-    };
-
-    enum class ActionKind : int {
-        Copy = 0,
-        Cut = 1,
-        Paste = 2,
-        Select = 3,
-        Favourite = 4,
-        CopyPath = 5,
-        Extract = 6,
-        ExtractAutoSubfolder = 7,
-        OpenWith = 8,
-        Run = 9,
-        CreateZip = 10,
-        Count = 11,
-        Custom = 1024 // Registered custom actions occupy Custom + their index.
-    };
-
-    struct ContextMenuActionItem {
-        ActionKind action { ActionKind::Copy };
-        std::string label;
-        bool enabled { true };
-        bool activeToggle { false };
-    };
-
-    struct ContextMenuState {
-        int targetRowIndex { -1 };
-        std::string title;
-        std::string subtitle;
-        std::vector<ContextMenuActionItem> items;
-        int selectedIndex { 0 };
-    };
-
-    enum class BusyOperationKind {
-        OpeningFolder,
-        CheckingConflicts,
-        Copying,
-        Moving,
-        Extracting,
-        CreatingArchive
-    };
-
-    struct BusyDialogState {
-        BusyOperationKind kind { BusyOperationKind::OpeningFolder };
-        std::string title;
-        std::string targetLabel;
-        std::string currentItem;
-        bool determinate { false };
-        float progress01 { 0.0f };
-        std::uint64_t filesCompleted { 0 };
-        std::uint64_t totalFiles { 0 };
-        std::uint64_t bytesCompleted { 0 };
-        std::uint64_t totalBytes { 0 };
-        bool cancellable { true };
-        bool cancelRequested { false };
-        float elapsedSeconds { 0.0f };
-    };
-
-    enum class ClipboardMode {
-        Empty,
-        Copy,
-        Cut
-    };
-
-    enum class NavCommand {
-        Up,
-        Down,
-        Left,
-        Right,
-        Confirm,
-        Back
-    };
-
-    struct BrowserRow {
-        enum class Kind {
-            FavouriteFolder,
-            MountRoot,
-            DiscoveredServer,
-            ScanNetworkAction,
-            AddSourceAction,
-            ParentLink,
-            SelectCurrentDirectory,
-            Entry
-        };
-
-        Kind kind { Kind::Entry };
-        std::string label;
-        std::string subtitle;
-        std::string uri;
-        std::string mountId;
-        Protocol protocol { Protocol::Local };
-        Entry entry;
-        std::optional<DiscoveredServer> discoveredServer;
-        bool hasSavedCredentials { false };
-        bool isFavourite { false };
-        bool selectable { false };
-    };
-
-    struct ClipboardState {
-        ClipboardMode mode { ClipboardMode::Empty };
-        std::vector<Uri> items;
-
-        bool empty() const noexcept { return mode == ClipboardMode::Empty || items.empty(); }
-        void clear() {
-            mode = ClipboardMode::Empty;
-            items.clear();
-        }
-    };
-
-    struct ConflictChoice {
-        std::string label;
-        std::string description;
-        std::optional<ConflictPolicy> policy; // std::nullopt == Cancel
-    };
-
-    struct ConflictDialogState {
-        Uri destinationDirectory;
-        std::vector<ConflictInfo> conflicts;
-        std::vector<ConflictChoice> choices;
-        int selectedIndex { 0 };
-        bool isCutOperation { false };
-    };
-
-    struct CredentialsDialogState {
-        enum class Field : int {
-            Username = 0,
-            Password = 1,
-            Domain = 2,
-            SaveCredentials = 3,
-            Connect = 4,
-            Cancel = 5
-        };
-
-        Uri targetUri;
-        std::string endpointKey;
-        std::string title;
-        std::string message;
-        bool showDomain { false };
-        bool showSaveCredentials { false };
-        bool saveCredentials { true };
-        std::string username;
-        std::string password;
-        std::string domain;
-        Field focusedField { Field::Username };
-
-        // Optional TV on-screen keyboard state (so users with only a TV remote/gamepad can type)
-        bool oskOpen { false };
-        int oskRow { 0 };
-        int oskCol { 0 };
-        bool oskUpper { false };
-    };
-
-    struct StatusToast {
-        enum class Severity { Info, Success, Warning, Error };
-        Severity severity { Severity::Info };
-        std::string text;
-        float remainingSeconds { 0.0f };
-    };
-
-    struct BrowserCallbacks {
-        // Invoked when the user opens a file (Confirm/Click on a file while not in Select Mode).
-        // The host app receives a protocol-agnostic kitfs::Resource and never needs to know
-        // whether it is backed by Local, WebDAV, FTP, or SMB.
-        std::function<void(Resource)> onOpenFile;
-
-        // Optional: invoked when the user chooses "Open With" from the Actions menu (TV Rail or
-        // Phone long-press sheet) on a file. When set, ActionKind::OpenWith appears automatically
-        // in the Actions menu for files so the host app can present an app chooser.
-        std::function<void(Resource)> onOpenWith;
-
-        // Invoked in SelectDirectory mode (or when selectTargetDirectory() is triggered).
-        // The host app receives a protocol-agnostic kitfs::Resource representing the chosen folder.
-        std::function<void(Resource)> onSelectDirectory;
-
-        // Invoked when the user selects the "+ Add Network / Storage Source" row at Sources root.
-        // When set, BrowserController automatically shows an Add Source entry in the Sources list.
-        std::function<void()> onRequestAddSource;
-
-        // Invoked when the user opens an auto-discovered LAN server from the Sources overview.
-        std::function<void(const DiscoveredServer&)> onDiscoveredServerOpened;
-
-        // Invoked when the user presses Back at the topmost view (Sources root or initial root).
-        std::function<void()> onRequestClose;
-
-        // Invoked when the user triggers ActionKind::CopyPath so host apps can copy the
-        // text directly to the platform/OS clipboard (e.g. SDL_SetClipboardText).
-        std::function<bool(const std::string&)> onCopyPathToClipboard;
-
-        // Optional notification whenever the active directory changes.
-        std::function<void(const Uri&)> onDirectoryChanged;
-
-        // Platform launch/install integration. Shown only for explicitly supported files.
-        std::function<void(Resource)> onRun;
-        std::function<bool(const Resource&)> canRun;
-    };
-
-    // Pure-logic TV-first file browser & file editor controller.
-    // Navigation contract:
-    // - FileList moves strictly Up / Down.
-    // - Right always moves to ActionsRail (Copy, Cut, Paste, Select), and Right/Up/Down steps actions.
-    // - Left returns from ActionsRail to FileList.
-    // - Choosing Select enters multi-selection mode where Confirm/Click toggles selection on files.
-    // - Paste over a directory pastes inside it; Paste over a file pastes into its parent directory.
-    // - Supports Merge (Keep Existing / Overwrite Files) and Overwrite conflict policies.
-    // - Automatically prompts for credentials and reconnects whenever a remote resource requires auth.
+    // Browser state and operations, independent of the rendering loop.
+    // FileSystem must outlive the controller and every Resource handed to callbacks.
     class BrowserController {
     public:
-        explicit BrowserController(FileSystem& fileSystem, BrowserOptions options = {});
+        explicit BrowserController(FileSystem& fileSystem, BrowserOptions options = {}, BrowserCallbacks callbacks = {});
         ~BrowserController();
 
         BrowserController(const BrowserController&) = delete;
         BrowserController& operator=(const BrowserController&) = delete;
 
         void setCallbacks(BrowserCallbacks callbacks);
+        // Replace action groups, handlers and the filter without fetching another listing.
+        void setOptions(BrowserOptions options);
         void setActions(Actions actions);
         Actions actions() const noexcept { return options.actions; }
         void setFileFilter(FileFilter filter);
@@ -280,6 +67,8 @@ namespace kitfs::ui {
         bool openUri(const Uri& uri);
         bool openPath(std::string_view uriOrPath);
         void openSourcesRoot();
+        bool openRecycleBin();
+        bool isInRecycleBin() const noexcept { return atRecycleBin; }
         bool refresh();
 
         // Trigger directory selection for the focused folder or current directory.
@@ -299,13 +88,15 @@ namespace kitfs::ui {
         void activateFileRow(int index);
         void rightClickFileRow(int index);
         void scrollByRows(int deltaRows);
-        bool openContextMenuForRow(int index);
+        bool openContextMenuForRow(int index, std::optional<kit2d::Vec2> popupAnchor = std::nullopt);
         void closeContextMenu();
+        void focusContextMenuItem(int index);
         void activateContextMenuItem(int index);
         void activateAction(ActionKind action);
         void exitSelectMode();
         void clearClipboard();
         void activateConflictChoice(int index);
+        void activateDeleteChoice(int index);
         void focusCredentialField(CredentialsDialogState::Field field, bool openOsk = false);
         void tapCredentialsOskKey(int row, int col);
         void toggleSaveCredentials();
@@ -313,6 +104,7 @@ namespace kitfs::ui {
         void cancelCredentialsModal();
 
         // Text input for the Credentials Modal (hardware keyboard support)
+        bool wantsTextInput() const noexcept;
         void handleTextInput(char ch);
         void handleTextBackspace();
 
@@ -323,6 +115,7 @@ namespace kitfs::ui {
         const FileSystem& fileSystem() const noexcept { return fs; }
 
         FocusPane focusPane() const noexcept { return pane; }
+        bool hasOverlay() const noexcept { return pane != FocusPane::FileList && pane != FocusPane::ActionsRail; }
         bool isAtSourcesRoot() const noexcept { return atSourcesRoot; }
         const Uri& currentDirectory() const noexcept { return currentDir; }
         std::string currentMountLabel() const;
@@ -370,7 +163,9 @@ namespace kitfs::ui {
         bool isBusy() const noexcept { return busyModal.has_value(); }
         const std::optional<BusyDialogState>& busyDialog() const noexcept { return busyModal; }
         const std::optional<ContextMenuState>& contextMenu() const noexcept { return contextMenuModal; }
+        bool hasContextPopup() const noexcept { return contextMenuModal && contextMenuModal->popupAnchor; }
         const std::optional<ConflictDialogState>& conflictDialog() const noexcept { return conflictModal; }
+        const std::optional<DeleteConfirmationState>& deleteConfirmation() const noexcept { return deleteModal; }
         const std::optional<CredentialsDialogState>& credentialsDialog() const noexcept { return credsModal; }
         const std::optional<StatusToast>& toast() const noexcept { return statusToast; }
 
@@ -391,9 +186,31 @@ namespace kitfs::ui {
         };
 
         struct AsyncJob;
+        struct FileActionRequest {
+            ActionKind action;
+            bool recycledItems;
+            std::vector<std::string> targets;
+        };
+        struct FileActionOutcome {
+            std::vector<std::string> completed;
+            std::optional<Error> error;
+        };
+
+        void requestFileAction(ActionKind action);
+        void beginFileAction(FileActionRequest request);
+        FileActionOutcome performFileAction(const FileActionRequest& request, AsyncJob& job);
+        void finishFileAction(const FileActionRequest& request, const FileActionOutcome& result);
+        void handleDeleteCommand(NavCommand command);
+        std::vector<std::string> fileActionTargets(bool all = false) const;
+        bool canModifyTargets(ActionKind action) const;
+        bool applyRecycleBinListing(const Result<std::vector<RecycledItem>>& result);
 
         void setToast(StatusToast::Severity severity, std::string message, float seconds = 4.0f);
         void rebuildSourcesRows(bool preserveFocus);
+        void appendDiscoveredRows(const std::unordered_set<std::string>& mountedUris);
+        void appendNavigationRows();
+        void refreshVisibleRows();
+        void rebuildDirectoryRows(const std::string& previousFocusedUri);
         void clampScroll();
         bool openUriInternal(const Uri& uri, std::optional<DiscoveredServer> discoveredSrv);
         bool applyDirectoryListing(
@@ -406,6 +223,8 @@ namespace kitfs::ui {
             std::vector<ConflictInfo> conflicts,
             bool isCut
         );
+        void finishConflictCheck(const std::vector<Uri>& sources, const Uri& destination, bool isCut,
+                                 Result<std::vector<ConflictInfo>> conflicts);
         void finishTransferResult(
             const std::vector<Uri>& sources,
             const Uri& destDir,
@@ -416,6 +235,9 @@ namespace kitfs::ui {
         void joinFinishedWorker();
         void pollAsyncJob(float deltaTime);
         void enterActionsRail();
+        void handleListCommand(NavCommand command);
+        void handleRailCommand(NavCommand command);
+        void activateFocusedRow();
         void executeFocusedAction();
         void executeCopyOrCut(bool isCut);
         void beginPaste();
@@ -437,6 +259,7 @@ namespace kitfs::ui {
         void openCredentialsPrompt(const Uri& targetUri, const Error& err, PendingOperation pending);
         void submitCredentials();
         void handleContextMenuCommand(NavCommand cmd);
+        std::vector<ContextMenuActionItem> contextActions() const;
         void handleCredentialsCommand(NavCommand cmd);
         void handleConflictCommand(NavCommand cmd);
         void handleOskCommand(NavCommand cmd);
@@ -470,6 +293,7 @@ namespace kitfs::ui {
 
         FocusPane pane { FocusPane::FileList };
         bool atSourcesRoot { true };
+        bool atRecycleBin { false };
         Uri currentDir;
         std::vector<BrowserRow> rowList;
         int rowIndex { 0 };
@@ -486,6 +310,8 @@ namespace kitfs::ui {
         std::thread asyncWorker;
         std::optional<ContextMenuState> contextMenuModal;
         std::optional<ConflictDialogState> conflictModal;
+        std::optional<DeleteConfirmationState> deleteModal;
+        std::optional<FileActionRequest> pendingDeletion;
         std::optional<CredentialsDialogState> credsModal;
         PendingOperation pendingOp;
         std::optional<StatusToast> statusToast;

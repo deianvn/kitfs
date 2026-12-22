@@ -5,31 +5,28 @@ namespace kitfs::ui {
     BrowserStage::BrowserStage(
         kit2d::Application& application,
         FileSystem& fileSystem,
-        Theme theme,
+        BrowserConfig config,
         float worldWidth,
-        float worldHeight,
-        BrowserOptions options
+        float worldHeight
     )
         : Stage(application, kit2d::Viewport { worldWidth, worldHeight, kit2d::Viewport::Fit }),
-          browserView(fileSystem, theme, std::move(options)),
+          browserView(fileSystem, std::move(config)),
           stageWidth(static_cast<int>(worldWidth)),
           stageHeight(static_cast<int>(worldHeight)) {}
 
     BrowserStage::BrowserStage(
         FileSystem& fileSystem,
-        Theme theme,
+        BrowserConfig config,
         float worldWidth,
-        float worldHeight,
-        BrowserOptions options
+        float worldHeight
     )
         : Stage(kit2d::Viewport { worldWidth, worldHeight, kit2d::Viewport::Fit }),
-          browserView(fileSystem, theme, std::move(options)),
+          browserView(fileSystem, std::move(config)),
           stageWidth(static_cast<int>(worldWidth)),
           stageHeight(static_cast<int>(worldHeight)) {}
 
     void BrowserStage::prepare() {
         browserView.prepare();
-        browserView.controller().setAsyncOperationsEnabled(true);
     }
 
     void BrowserStage::update(float deltaTime) {

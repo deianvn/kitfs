@@ -18,6 +18,7 @@
 #include "Encoding.hpp"
 #include "Favourites.hpp"
 #include "Resource.hpp"
+#include "RecycleBin.hpp"
 #include "Stream.hpp"
 #include "Types.hpp"
 #include "Uri.hpp"
@@ -39,7 +40,8 @@ namespace kitfs {
 
     class FileSystem {
     public:
-        explicit FileSystem(TextEncoding defaultFilenameEncoding = TextEncoding::Auto);
+        explicit FileSystem(TextEncoding defaultFilenameEncoding = TextEncoding::Auto,
+                            std::shared_ptr<RecycleBin> recycleBin = createNativeRecycleBin());
         ~FileSystem();
 
         FileSystem(const FileSystem&) = delete;
@@ -100,6 +102,11 @@ namespace kitfs {
         );
         Result<void> mkdir(const Uri& directory, bool recursive = true);
         Result<void> remove(const Uri& target, bool recursive = false);
+        bool canRemove(const Uri& target) const;
+        bool canMoveToRecycleBin(const Uri& target) const;
+        Result<void> moveToRecycleBin(const Uri& target);
+        RecycleBin& recycleBin() noexcept { return *recycleService; }
+        const RecycleBin& recycleBin() const noexcept { return *recycleService; }
         Result<void> rename(const Uri& source, const Uri& destination);
 
         // Paste destination rule:
@@ -143,6 +150,7 @@ namespace kitfs {
         Result<MaterializedFile> materializeToLocalFile(const Uri& target, const std::filesystem::path& cacheDirectory = {});
 
     private:
+        struct Operation;
         struct EndpointSession {
             std::mutex mutex;
             ConnectionState state { ConnectionState::Disconnected };
@@ -202,6 +210,7 @@ namespace kitfs {
         CredentialStore credentialStore;
         ServerDiscovery serverDiscovery;
         FavouriteStore favouriteStore;
+        std::shared_ptr<RecycleBin> recycleService;
         std::atomic<TextEncoding> defaultFilenameEnc { TextEncoding::Auto };
     };
 

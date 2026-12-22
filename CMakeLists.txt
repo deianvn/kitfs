@@ -1,25 +1,17 @@
 cmake_minimum_required(VERSION 3.24)
-project(kitfs VERSION 0.1.0 LANGUAGES CXX)
+project(kitfs VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(FetchContent)
 
-# Determine whether kitfs is the top-level project
-if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-    set(KITFS_IS_TOP_LEVEL ON)
-else()
-    set(KITFS_IS_TOP_LEVEL OFF)
-endif()
-
-option(KITFS_BUILD_UI "Build the kit2d TV-first file browser UI library (KitFS::ui)" ON)
-option(KITFS_BUILD_DEMO "Build the standalone kit2d TV/desktop file browser demo" ${KITFS_IS_TOP_LEVEL})
-option(KITFS_BUILD_TESTS "Build the KitFS test suite" ${KITFS_IS_TOP_LEVEL})
-option(KITFS_INSTALL "Generate KitFS install rules" ${KITFS_IS_TOP_LEVEL})
+option(KITFS_BUILD_UI "Build the Kit2D file browser (KitFS::ui)" ${PROJECT_IS_TOP_LEVEL})
+option(KITFS_BUILD_DEMO "Build the Kit2D browser demo" ${PROJECT_IS_TOP_LEVEL})
+option(KITFS_BUILD_TESTS "Build the KitFS test suite" ${PROJECT_IS_TOP_LEVEL})
+option(KITFS_INSTALL "Generate KitFS install rules" ${PROJECT_IS_TOP_LEVEL})
 option(KITFS_ENABLE_CURL "Enable WebDAV, FTP/FTPS, and SMB fallback via libcurl" ON)
 option(KITFS_ENABLE_LIBSMB2 "Enable full SMB2/SMB3 support via libsmb2 if available" ON)
 option(KITFS_FETCH_LIBSMB2 "Fetch libsmb2 via FetchContent if not installed on the system" OFF)
-set(KITFS_KIT2D_TAG "v0.7" CACHE STRING "Git tag of github.com/deianvn/kit2d to fetch if Kit2D is not already provided")
 set(KITFS_KIT2D_SOURCE_DIR "" CACHE PATH "Optional local path to an existing kit2d checkout")
 set(KITFS_LIBSMB2_SOURCE_DIR "" CACHE PATH "Optional local path to an existing libsmb2 checkout")
 
@@ -37,17 +29,20 @@ endif()
 
 set(KITFS_HAS_CURL 0)
 if(KITFS_ENABLE_CURL)
-    if(ANDROID)
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
         find_package(CURL QUIET)
     else()
         find_package(CURL REQUIRED)
     endif()
     if(CURL_FOUND)
         set(KITFS_HAS_CURL 1)
+    else()
+        message(STATUS "KitFS: no target libcurl, omitting WebDAV and FTP")
     endif()
 endif()
 
 set(KITFS_HAS_LIBSMB2 0)
+set(KITFS_BUNDLED_SMB2 OFF)
 set(KITFS_LIBSMB2_TARGET "")
 if(KITFS_ENABLE_LIBSMB2)
     if(NOT CMAKE_CROSSCOMPILING)
@@ -106,7 +101,16 @@ if(KITFS_ENABLE_LIBSMB2)
         endif()
         if(TARGET smb2)
             set(KITFS_HAS_LIBSMB2 1)
-            set(KITFS_LIBSMB2_TARGET $<BUILD_INTERFACE:smb2>)
+            set(KITFS_BUNDLED_SMB2 ON)
+            set(KITFS_LIBSMB2_TARGET smb2)
+            # Upstream's standalone install uses absolute paths. Only export the
+            # private archive needed to link a static KitFS installation.
+            set_property(DIRECTORY "${libsmb2_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+            if(KITFS_INSTALL)
+                get_target_property(_smb2_includes smb2 INTERFACE_INCLUDE_DIRECTORIES)
+                set_property(TARGET smb2 PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+                    "$<BUILD_INTERFACE:${_smb2_includes}>")
+            endif()
         endif()
     endif()
 endif()
@@ -119,32 +123,51 @@ set(KITFS_CORE_SOURCES
     src/core/Uri.cpp
     src/core/Stream.cpp
     src/core/Archive.cpp
-    src/core/ZipWriter.cpp
+    src/core/archive/ZipReader.cpp
+    src/core/archive/RarReader.cpp
+    src/core/archive/CompressedRar.cpp
+    src/core/archive/ZipWriter.cpp
     src/core/Credentials.cpp
     src/core/Discovery.cpp
+    src/core/discovery/ServiceRecords.cpp
+    src/core/discovery/Multicast.cpp
+    src/core/discovery/LocalNetwork.cpp
     src/core/Encoding.cpp
     src/core/Favourites.cpp
     src/core/Resource.cpp
     src/core/FileSystem.cpp
+    src/core/FileOperations.cpp
+    src/core/Transfers.cpp
+    src/core/Materialize.cpp
+    src/core/RecycleBin.cpp
     src/backends/LocalBackend.cpp
-    src/backends/SmbBackend.cpp
 )
+
+if(KITFS_HAS_LIBSMB2)
+    list(APPEND KITFS_CORE_SOURCES src/backends/SmbBackend.cpp)
+else()
+    list(APPEND KITFS_CORE_SOURCES src/backends/SmbFallback.cpp)
+endif()
 
 if(KITFS_HAS_CURL)
     list(APPEND KITFS_CORE_SOURCES
         src/backends/CurlSupport.cpp
         src/backends/WebDavBackend.cpp
+        src/backends/WebDavListing.cpp
+        src/backends/WebDavStream.cpp
         src/backends/FtpBackend.cpp
+        src/backends/FtpListing.cpp
     )
 endif()
 
 add_library(kitfs ${KITFS_CORE_SOURCES})
+add_library(KitFS::core ALIAS kitfs)
 add_library(KitFS::kitfs ALIAS kitfs)
 
 target_compile_features(kitfs PUBLIC cxx_std_20)
 set_target_properties(kitfs PROPERTIES
     CXX_EXTENSIONS OFF
-    EXPORT_NAME kitfs
+    EXPORT_NAME core
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
@@ -161,6 +184,28 @@ target_include_directories(kitfs
 )
 
 target_link_libraries(kitfs PUBLIC Threads::Threads PRIVATE ZLIB::ZLIB)
+set(KITFS_NATIVE_RECYCLE_BIN 0)
+set(KITFS_HAS_GIO 0)
+if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    enable_language(OBJCXX)
+    target_sources(kitfs PRIVATE src/platform/MacRecycleBin.mm)
+    set_source_files_properties(src/platform/MacRecycleBin.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_property(TARGET kitfs PROPERTY OBJCXX_STANDARD 20)
+    target_link_libraries(kitfs PRIVATE "-framework Foundation")
+    set(KITFS_NATIVE_RECYCLE_BIN 1)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(GIO QUIET IMPORTED_TARGET gio-2.0)
+        if(GIO_FOUND)
+            target_sources(kitfs PRIVATE src/platform/GioRecycleBin.cpp)
+            target_link_libraries(kitfs PRIVATE PkgConfig::GIO)
+            set(KITFS_NATIVE_RECYCLE_BIN 1)
+            set(KITFS_HAS_GIO 1)
+        endif()
+    endif()
+endif()
+target_compile_definitions(kitfs PRIVATE KITFS_NATIVE_RECYCLE_BIN=${KITFS_NATIVE_RECYCLE_BIN})
 target_compile_definitions(kitfs
     PUBLIC
         KITFS_HAS_CURL=${KITFS_HAS_CURL}
@@ -184,60 +229,35 @@ endif()
 # Optional kit2d UI library: KitFS::ui
 # ---------------------------------------------------------------------------
 if(KITFS_BUILD_UI)
-    if(NOT TARGET Kit2D::scene)
-        # Disable kit2d's own examples, host tools, and tests when embedding
-        set(KIT2D_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-        set(KIT2D_BUILD_ATLAS OFF CACHE BOOL "" FORCE)
-        set(KIT2D_BUILD_COLLISION_EDITOR OFF CACHE BOOL "" FORCE)
-        set(_kitfs_had_build_testing OFF)
-        if(DEFINED BUILD_TESTING)
-            set(_kitfs_had_build_testing ON)
-            set(_kitfs_saved_build_testing "${BUILD_TESTING}")
-        endif()
-        set(BUILD_TESTING OFF)
-
-        # If using the SDL backend and system SDL3 + SDL3_image aren't both installed,
-        # default to kit2d's bundled SDL3 sources unless the user explicitly configured it.
-        if(NOT DEFINED KIT2D_BACKEND)
-            set(KIT2D_BACKEND "sdl" CACHE STRING "Game runtime backend: sdl or external")
-        endif()
-        if(KIT2D_BACKEND STREQUAL "sdl" AND NOT DEFINED KIT2D_USE_BUNDLED_SDL3)
-            find_package(SDL3 3.2.12 QUIET CONFIG)
-            find_package(SDL3_image QUIET CONFIG)
-            if(NOT (SDL3_FOUND AND SDL3_image_FOUND))
-                set(KIT2D_USE_BUNDLED_SDL3 ON CACHE BOOL "Build Kit2D with its pinned SDL3 sources")
-            endif()
-        endif()
-
-        if(KITFS_KIT2D_SOURCE_DIR AND EXISTS "${KITFS_KIT2D_SOURCE_DIR}/CMakeLists.txt")
-            FetchContent_Declare(kit2d SOURCE_DIR "${KITFS_KIT2D_SOURCE_DIR}")
-        elseif(EXISTS "${CMAKE_BINARY_DIR}/_deps/kit2d-src/CMakeLists.txt")
-            FetchContent_Declare(kit2d SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/kit2d-src")
-        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/_deps/kit2d-src/CMakeLists.txt")
-            FetchContent_Declare(kit2d SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/_deps/kit2d-src")
-        else()
-            FetchContent_Declare(
-                kit2d
-                GIT_REPOSITORY https://github.com/deianvn/kit2d.git
-                GIT_TAG ${KITFS_KIT2D_TAG}
-                GIT_SHALLOW TRUE
-            )
-        endif()
-        FetchContent_MakeAvailable(kit2d)
-        if(_kitfs_had_build_testing)
-            set(BUILD_TESTING "${_kitfs_saved_build_testing}")
-        else()
-            unset(BUILD_TESTING)
-        endif()
-    endif()
+    include(cmake/KitFSBrowser.cmake)
 
     add_library(kitfs-ui
-        src/ui/BitmapFont.cpp
+        src/ui/UiAtlas.cpp
         src/ui/BrowserController.cpp
         src/ui/BrowserOptions.cpp
         src/ui/BrowserActions.cpp
         src/ui/BrowserView.cpp
         src/ui/BrowserStage.cpp
+        src/ui/controller/ActionPolicy.cpp
+        src/ui/controller/Archives.cpp
+        src/ui/controller/ContextMenu.cpp
+        src/ui/controller/Credentials.cpp
+        src/ui/controller/Directory.cpp
+        src/ui/controller/Jobs.cpp
+        src/ui/controller/Navigation.cpp
+        src/ui/controller/Selection.cpp
+        src/ui/controller/RecycleBin.cpp
+        src/ui/controller/Removal.cpp
+        src/ui/controller/Sources.cpp
+        src/ui/controller/Transfers.cpp
+        src/ui/view/Actions.cpp
+        src/ui/view/Dialogs.cpp
+        src/ui/view/DeleteConfirmation.cpp
+        src/ui/view/FileList.cpp
+        src/ui/view/FrameInput.cpp
+        src/ui/view/HeaderFooter.cpp
+        src/ui/view/HitTesting.cpp
+        src/ui/view/Input.cpp
     )
     add_library(KitFS::ui ALIAS kitfs-ui)
 
@@ -258,7 +278,7 @@ if(KITFS_BUILD_UI)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(kitfs-ui PUBLIC KitFS::kitfs Kit2D::scene)
+    target_link_libraries(kitfs-ui PUBLIC KitFS::core Kit2D::scene)
     if(TARGET Kit2D::text)
         target_link_libraries(kitfs-ui PUBLIC Kit2D::text)
         target_compile_definitions(kitfs-ui PUBLIC KITFS_UI_HAS_TTF=1)
@@ -272,7 +292,7 @@ if(KITFS_BUILD_UI)
 endif()
 
 # ---------------------------------------------------------------------------
-# Standalone Demo (requires Kit2D SDL game runtime)
+# Standalone demo
 # ---------------------------------------------------------------------------
 if(KITFS_BUILD_DEMO AND KITFS_BUILD_UI AND TARGET Kit2D::game-runtime)
     kit2d_add_game(kitfs-demo SOURCES demo/Main.cpp)
@@ -293,7 +313,7 @@ if(KITFS_BUILD_TESTS)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(${target} PRIVATE -Wall -Wextra)
         endif()
-        target_link_libraries(${target} PRIVATE KitFS::kitfs)
+        target_link_libraries(${target} PRIVATE KitFS::core)
         add_test(NAME ${target} COMMAND ${target})
     endfunction()
 
@@ -307,13 +327,20 @@ if(KITFS_BUILD_TESTS)
     endif()
 
     if(KITFS_BUILD_UI)
-        add_executable(kitfs-ui-tests tests/Kit2dUiTests.cpp)
+        add_executable(kitfs-ui-tests
+            tests/Kit2dUiTests.cpp
+            tests/BrowserActionTests.cpp
+            tests/BrowserArchiveTests.cpp
+            tests/BrowserAuthTests.cpp
+            tests/BrowserListingTests.cpp
+            tests/BrowserRecycleBinTests.cpp
+        )
         target_compile_features(kitfs-ui-tests PRIVATE cxx_std_20)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(kitfs-ui-tests PRIVATE -Wall -Wextra)
         endif()
         target_link_libraries(kitfs-ui-tests PRIVATE KitFS::ui)
-        if(KIT2D_BACKEND STREQUAL "external")
+        if(NOT TARGET Kit2D::game-runtime)
             target_compile_definitions(kitfs-ui-tests PRIVATE KITFS_TEST_EXTERNAL_BACKEND=1)
         else()
             target_compile_definitions(kitfs-ui-tests PRIVATE KITFS_TEST_EXTERNAL_BACKEND=0)
@@ -326,15 +353,22 @@ endif()
 # Installation / CMake Package Config
 # ---------------------------------------------------------------------------
 if(KITFS_INSTALL)
-    set(KITFS_EXPORT_TARGETS kitfs)
-    if(KITFS_BUILD_UI)
-        list(APPEND KITFS_EXPORT_TARGETS kitfs-ui)
-    endif()
-
     set(kitfs_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/KitFS")
-    install(TARGETS ${KITFS_EXPORT_TARGETS} EXPORT KitFSTargets)
-    install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-    install(EXPORT KitFSTargets NAMESPACE KitFS:: DESTINATION "${kitfs_package_dir}")
+    if(KITFS_BUNDLED_SMB2)
+        install(TARGETS smb2 EXPORT KitFSCoreTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        install(FILES "${libsmb2_SOURCE_DIR}/COPYING" "${libsmb2_SOURCE_DIR}/LICENCE-LGPL-2.1.txt"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kitfs/libsmb2")
+    endif()
+    install(TARGETS kitfs EXPORT KitFSCoreTargets)
+    install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/kitfs")
+    install(EXPORT KitFSCoreTargets NAMESPACE KitFS:: DESTINATION "${kitfs_package_dir}")
+    install(DIRECTORY include/kitfs DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" PATTERN "ui" EXCLUDE)
+    if(KITFS_BUILD_UI)
+        install(TARGETS kitfs-ui EXPORT KitFSBrowserTargets)
+        install(EXPORT KitFSBrowserTargets NAMESPACE KitFS:: DESTINATION "${kitfs_package_dir}")
+        install(DIRECTORY include/kitfs/ui DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/kitfs")
+        install(DIRECTORY assets/kitfs DESTINATION "${CMAKE_INSTALL_DATADIR}")
+    endif()
 
     configure_package_config_file(
         cmake/KitFSConfig.cmake.in

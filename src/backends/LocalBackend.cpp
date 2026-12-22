@@ -356,7 +356,7 @@ namespace kitfs {
             return Error::make(ErrorCode::InvalidUri, "Not a local URI");
 
         std::error_code ec;
-        if (!std::filesystem::exists(*localPath, ec))
+        if (!std::filesystem::exists(std::filesystem::symlink_status(*localPath, ec)))
             return Error::make(ErrorCode::NotFound, "Path not found: " + localPath->string());
 
         if (!std::filesystem::remove(*localPath, ec)) {

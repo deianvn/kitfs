@@ -14,27 +14,22 @@
 #else
 #include <winsock2.h>
 #endif
-#include <smb2/smb2.h>
-#include <smb2/libsmb2.h>
+#include "SmbStreams.hpp"
 #include <smb2/libsmb2-raw.h>
 #include <smb2/libsmb2-dcerpc-srvsvc.h>
-#elif KITFS_HAS_CURL
-#include "backends/CurlSupport.hpp"
 #endif
 
 namespace kitfs {
 
 #if KITFS_HAS_LIBSMB2
 
-    namespace {
+    using detail::mapSmb2Error;
+    using detail::Smb2Session;
+    using detail::Smb2InputStream;
+    using detail::Smb2OutputStream;
+    using detail::toLowerCopy;
 
-        std::string toLowerCopy(std::string_view sv) {
-            std::string out(sv);
-            std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            return out;
-        }
+    namespace {
 
         std::string toSmbRelativePath(const Uri& uri) {
             std::string sub = uri.smbSubPath();
@@ -43,171 +38,93 @@ namespace kitfs {
             return sub;
         }
 
-        Error mapSmb2Error(smb2_context* ctx, int rc, const std::string& action) {
-            const char* detail = ctx ? smb2_get_error(ctx) : nullptr;
-            std::string msg = action;
-            if (detail && detail[0] != '\0') {
-                msg += ": ";
-                msg += detail;
+        Result<std::vector<Entry>> listShares(const std::shared_ptr<Smb2Session>& sess, const Uri& directory) {
+            struct ShareEnumState {
+                bool done { false };
+                int status { 0 };
+                std::vector<Entry> entries;
+                Uri baseUri;
+            };
+            ShareEnumState state;
+            state.baseUri = directory.withoutCredentials();
+
+            auto cb = [](struct smb2_context* smb2, int status, void* commandData, void* priv) {
+                auto* st = static_cast<ShareEnumState*>(priv);
+                st->status = status;
+                if (status == 0 && commandData) {
+                    auto* rep = static_cast<struct srvsvc_NetrShareEnum_rep*>(commandData);
+                    const auto& lvl1 = rep->ses.ShareInfo.Level1;
+                    if (lvl1.Buffer && lvl1.Buffer->share_info_1) {
+                        for (uint32_t i = 0; i < lvl1.EntriesRead; ++i) {
+                            const auto& info = lvl1.Buffer->share_info_1[i];
+                            if (!info.netname.utf8 || info.netname.utf8[0] == '\0')
+                                continue;
+                            const std::string shareName = info.netname.utf8;
+                            const bool isDisk = ((info.type & 3u) == SHARE_TYPE_DISKTREE);
+                            const bool isHidden = ((info.type & SHARE_TYPE_HIDDEN) != 0) ||
+                                (!shareName.empty() && shareName.back() == '$');
+                            if (!isDisk || isHidden)
+                                continue;
+
+                            Entry e;
+                            e.name = shareName;
+                            e.uri = st->baseUri.withPath("/" + shareName).toString(false);
+                            e.type = EntryType::Directory;
+                            e.size = 0;
+                            st->entries.push_back(std::move(e));
+                        }
+                    }
+                    smb2_free_data(smb2, rep);
+                }
+                st->done = true;
+            };
+
+            if (const int rc = smb2_share_enum_async(sess->ctx, SHARE_INFO_1, cb, &state); rc != 0) {
+                Error err = mapSmb2Error(sess->ctx, rc, "SMB share enumeration failed");
+                if (err.isConnectionError()) sess->close();
+                return err;
             }
-            const int err = rc < 0 ? -rc : rc;
-            const std::string lower = toLowerCopy(msg);
-            if (err == EACCES || err == EPERM ||
-                lower.find("logon") != std::string::npos ||
-                lower.find("status_access_denied") != std::string::npos ||
-                lower.find("auth") != std::string::npos ||
-                lower.find("user_session_deleted") != std::string::npos) {
-                return Error::make(ErrorCode::AuthRequired, std::move(msg), err);
+
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!state.done) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    sess->close();
+                    return Error::make(ErrorCode::Timeout, "SMB share enumeration timed out");
+                }
+                pollfd pfd {};
+                pfd.fd = smb2_get_fd(sess->ctx);
+                pfd.events = static_cast<short>(smb2_which_events(sess->ctx));
+#if defined(_WIN32)
+                const int prc = WSAPoll(&pfd, 1, 250);
+#else
+                const int prc = ::poll(&pfd, 1, 250);
+#endif
+                if (prc < 0) {
+                    if (errno == EINTR)
+                        continue;
+                    sess->close();
+                    return Error::make(ErrorCode::Disconnected, "SMB poll failed");
+                }
+                if (prc == 0 || pfd.revents == 0)
+                    continue;
+                if (const int svcRc = smb2_service(sess->ctx, pfd.revents); svcRc < 0) {
+                    Error err = mapSmb2Error(sess->ctx, svcRc, "SMB share enumeration service failed");
+                    sess->close();
+                    return err;
+                }
             }
-            if (err == ENOENT)
-                return Error::make(ErrorCode::NotFound, std::move(msg), err);
-            if (err == EEXIST)
-                return Error::make(ErrorCode::AlreadyExists, std::move(msg), err);
-            if (err == ENOTDIR)
-                return Error::make(ErrorCode::NotADirectory, std::move(msg), err);
-            if (err == EISDIR)
-                return Error::make(ErrorCode::IsADirectory, std::move(msg), err);
-            if (err == ENOTEMPTY)
-                return Error::make(ErrorCode::DirectoryNotEmpty, std::move(msg), err);
-            if (err == ECONNRESET || err == EPIPE || err == ENOTCONN || err == ECONNABORTED ||
-                err == ECONNREFUSED || err == EHOSTUNREACH || err == ENETUNREACH || err == EBADF ||
-                lower.find("smb2_service") != std::string::npos ||
-                lower.find("broken pipe") != std::string::npos ||
-                lower.find("connection reset") != std::string::npos ||
-                lower.find("connection refused") != std::string::npos ||
-                lower.find("connection aborted") != std::string::npos ||
-                lower.find("not connected") != std::string::npos ||
-                lower.find("bad file descriptor") != std::string::npos ||
-                lower.find("socket") != std::string::npos ||
-                lower.find("eof") != std::string::npos ||
-                lower.find("disconnected") != std::string::npos ||
-                lower.find("status_network") != std::string::npos ||
-                lower.find("status_connection") != std::string::npos) {
-                return Error::make(ErrorCode::Disconnected, std::move(msg), err);
+
+            if (state.status != 0) {
+                Error err = mapSmb2Error(sess->ctx, state.status, "SMB share enumeration failed");
+                if (err.isConnectionError()) sess->close();
+                return err;
             }
-            if (err == ETIMEDOUT ||
-                lower.find("timed out") != std::string::npos ||
-                lower.find("timeout") != std::string::npos) {
-                return Error::make(ErrorCode::Timeout, std::move(msg), err);
-            }
-            return Error::make(ErrorCode::IoError, std::move(msg), err);
+
+            std::sort(state.entries.begin(), state.entries.end(), [](const Entry& a, const Entry& b) {
+                return toLowerCopy(a.name) < toLowerCopy(b.name);
+            });
+            return state.entries;
         }
-
-        struct Smb2Session {
-            std::mutex mutex;
-            smb2_context* ctx { nullptr };
-            std::string share;
-            bool connected { false };
-
-            ~Smb2Session() { close(); }
-
-            void close() {
-                if (ctx) {
-                    smb2_disconnect_share(ctx);
-                    smb2_destroy_context(ctx);
-                    ctx = nullptr;
-                }
-                connected = false;
-            }
-        };
-
-        class Smb2InputStream final : public InputStream {
-        public:
-            Smb2InputStream(std::shared_ptr<Smb2Session> sess, smb2fh* handle, std::uint64_t total)
-                : session(std::move(sess)), fh(handle), totalSize(total) {}
-
-            ~Smb2InputStream() override { close(); }
-
-            Result<std::size_t> read(void* buffer, std::size_t count) override {
-                std::lock_guard<std::mutex> lock(session->mutex);
-                if (!fh || !session->ctx)
-                    return Error::make(ErrorCode::InvalidOperation, "SMB stream closed");
-                const int rc = smb2_pread(
-                    session->ctx, fh, static_cast<std::uint8_t*>(buffer),
-                    static_cast<std::uint32_t>(count), cursor
-                );
-                if (rc < 0) {
-                    Error err = mapSmb2Error(session->ctx, rc, "SMB read failed");
-                    if (err.isConnectionError()) {
-                        fh = nullptr;
-                        session->close();
-                    }
-                    return err;
-                }
-                cursor += static_cast<std::uint64_t>(rc);
-                return static_cast<std::size_t>(rc);
-            }
-
-            bool canSeek() const noexcept override { return true; }
-
-            Result<std::uint64_t> seek(std::uint64_t offset) override {
-                cursor = offset;
-                return cursor;
-            }
-
-            std::uint64_t tell() const noexcept override { return cursor; }
-            std::optional<std::uint64_t> size() const noexcept override { return totalSize; }
-
-            void close() noexcept override {
-                if (!session)
-                    return;
-                std::lock_guard<std::mutex> lock(session->mutex);
-                if (fh && session->ctx) {
-                    smb2_close(session->ctx, fh);
-                }
-                fh = nullptr;
-            }
-
-        private:
-            std::shared_ptr<Smb2Session> session;
-            smb2fh* fh { nullptr };
-            std::uint64_t totalSize { 0 };
-            std::uint64_t cursor { 0 };
-        };
-
-        class Smb2OutputStream final : public OutputStream {
-        public:
-            Smb2OutputStream(std::shared_ptr<Smb2Session> sess, smb2fh* handle)
-                : session(std::move(sess)), fh(handle) {}
-
-            ~Smb2OutputStream() override { (void)close(); }
-
-            Result<std::size_t> write(const void* buffer, std::size_t count) override {
-                std::lock_guard<std::mutex> lock(session->mutex);
-                if (!fh || !session->ctx)
-                    return Error::make(ErrorCode::InvalidOperation, "SMB output stream closed");
-                const int rc = smb2_pwrite(
-                    session->ctx, fh, static_cast<const std::uint8_t*>(buffer),
-                    static_cast<std::uint32_t>(count), cursor
-                );
-                if (rc < 0) {
-                    Error err = mapSmb2Error(session->ctx, rc, "SMB write failed");
-                    if (err.isConnectionError()) {
-                        fh = nullptr;
-                        session->close();
-                    }
-                    return err;
-                }
-                cursor += static_cast<std::uint64_t>(rc);
-                return static_cast<std::size_t>(rc);
-            }
-
-            Result<void> close() override {
-                std::lock_guard<std::mutex> lock(session->mutex);
-                if (!fh || !session->ctx)
-                    return Result<void>::success();
-                const int rc = smb2_close(session->ctx, fh);
-                fh = nullptr;
-                if (rc < 0)
-                    return mapSmb2Error(session->ctx, rc, "SMB close failed");
-                return Result<void>::success();
-            }
-
-        private:
-            std::shared_ptr<Smb2Session> session;
-            smb2fh* fh { nullptr };
-            std::uint64_t cursor { 0 };
-        };
 
     } // namespace
 
@@ -305,95 +222,7 @@ namespace kitfs {
         if (!sess->connected || !sess->ctx)
             return Error::make(ErrorCode::Disconnected, "SMB session not connected");
 
-        const std::string share = directory.smbShare();
-        if (share.empty()) {
-            struct ShareEnumState {
-                bool done { false };
-                int status { 0 };
-                std::vector<Entry> entries;
-                Uri baseUri;
-            };
-            ShareEnumState state;
-            state.baseUri = directory.withoutCredentials();
-
-            auto cb = [](struct smb2_context* smb2, int status, void* commandData, void* priv) {
-                auto* st = static_cast<ShareEnumState*>(priv);
-                st->status = status;
-                if (status == 0 && commandData) {
-                    auto* rep = static_cast<struct srvsvc_NetrShareEnum_rep*>(commandData);
-                    const auto& lvl1 = rep->ses.ShareInfo.Level1;
-                    if (lvl1.Buffer && lvl1.Buffer->share_info_1) {
-                        for (uint32_t i = 0; i < lvl1.EntriesRead; ++i) {
-                            const auto& info = lvl1.Buffer->share_info_1[i];
-                            if (!info.netname.utf8 || info.netname.utf8[0] == '\0')
-                                continue;
-                            const std::string shareName = info.netname.utf8;
-                            const bool isDisk = ((info.type & 3u) == SHARE_TYPE_DISKTREE);
-                            const bool isHidden = ((info.type & SHARE_TYPE_HIDDEN) != 0) ||
-                                (!shareName.empty() && shareName.back() == '$');
-                            if (!isDisk || isHidden)
-                                continue;
-
-                            Entry e;
-                            e.name = shareName;
-                            e.uri = st->baseUri.withPath("/" + shareName).toString(false);
-                            e.type = EntryType::Directory;
-                            e.size = 0;
-                            st->entries.push_back(std::move(e));
-                        }
-                    }
-                    smb2_free_data(smb2, rep);
-                }
-                st->done = true;
-            };
-
-            if (const int rc = smb2_share_enum_async(sess->ctx, SHARE_INFO_1, cb, &state); rc != 0) {
-                Error err = mapSmb2Error(sess->ctx, rc, "SMB share enumeration failed");
-                if (err.isConnectionError()) sess->close();
-                return err;
-            }
-
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (!state.done) {
-                if (std::chrono::steady_clock::now() >= deadline) {
-                    sess->close();
-                    return Error::make(ErrorCode::Timeout, "SMB share enumeration timed out");
-                }
-                pollfd pfd {};
-                pfd.fd = smb2_get_fd(sess->ctx);
-                pfd.events = static_cast<short>(smb2_which_events(sess->ctx));
-#if defined(_WIN32)
-                const int prc = WSAPoll(&pfd, 1, 250);
-#else
-                const int prc = ::poll(&pfd, 1, 250);
-#endif
-                if (prc < 0) {
-                    if (errno == EINTR)
-                        continue;
-                    sess->close();
-                    return Error::make(ErrorCode::Disconnected, "SMB poll failed");
-                }
-                if (prc == 0 || pfd.revents == 0)
-                    continue;
-                if (const int svcRc = smb2_service(sess->ctx, pfd.revents); svcRc < 0) {
-                    Error err = mapSmb2Error(sess->ctx, svcRc, "SMB share enumeration service failed");
-                    sess->close();
-                    return err;
-                }
-            }
-
-            if (state.status != 0) {
-                Error err = mapSmb2Error(sess->ctx, state.status, "SMB share enumeration failed");
-                if (err.isConnectionError()) sess->close();
-                return err;
-            }
-
-            std::sort(state.entries.begin(), state.entries.end(), [](const Entry& a, const Entry& b) {
-                return toLowerCopy(a.name) < toLowerCopy(b.name);
-            });
-            (void)creds;
-            return state.entries;
-        }
+        if (directory.smbShare().empty()) return listShares(sess, directory);
 
         const std::string rel = toSmbRelativePath(directory);
         smb2dir* dir = smb2_opendir(sess->ctx, rel.c_str());
@@ -585,279 +414,6 @@ namespace kitfs {
             return err;
         }
         return Result<void>::success();
-    }
-
-#elif KITFS_HAS_CURL
-
-    // Fallback SMB/SMBS backend via libcurl when libsmb2 is not linked.
-    // Supports authenticated resource download/upload & reconnect over SMB/SMBS.
-    // Link libsmb2 (or pass -DKITFS_FETCH_LIBSMB2=ON) for full SMB2/SMB3 directory browsing.
-
-    namespace {
-
-        std::string toSmbUrl(const Uri& uri) {
-            std::string out = (uri.protocol() == Protocol::Smbs) ? "smbs://" : "smb://";
-            if (uri.host().find(':') != std::string::npos)
-                out += "[" + uri.host() + "]";
-            else
-                out += uri.host();
-            if (uri.port() != 0 && uri.port() != 445)
-                out += ":" + std::to_string(uri.port());
-            out += Uri::percentEncodePath(uri.path());
-            return out;
-        }
-
-        std::size_t writeVecCb(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
-            auto* out = static_cast<std::vector<std::uint8_t>*>(userdata);
-            const std::size_t total = size * nmemb;
-            const auto* bytes = reinterpret_cast<const std::uint8_t*>(ptr);
-            out->insert(out->end(), bytes, bytes + total);
-            return total;
-        }
-
-        struct SpanReader {
-            const std::uint8_t* data { nullptr };
-            std::size_t size { 0 };
-            std::size_t offset { 0 };
-        };
-
-        std::size_t readSpanCb(char* buffer, std::size_t size, std::size_t nitems, void* userdata) {
-            auto* reader = static_cast<SpanReader*>(userdata);
-            const std::size_t cap = size * nitems;
-            if (reader->offset >= reader->size)
-                return 0;
-            const std::size_t toCopy = std::min(cap, reader->size - reader->offset);
-            std::memcpy(buffer, reader->data + reader->offset, toCopy);
-            reader->offset += toCopy;
-            return toCopy;
-        }
-
-    } // namespace
-
-    struct SmbBackend::Impl {
-        mutable std::mutex mutex;
-        std::unordered_set<std::string> connected;
-    };
-
-    SmbBackend::SmbBackend() : impl(std::make_unique<Impl>()) {}
-    SmbBackend::~SmbBackend() = default;
-
-    BackendCapabilities SmbBackend::capabilities() const noexcept {
-        BackendCapabilities caps;
-        caps.canList = false;
-        caps.canMkdir = false;
-        caps.canDelete = false;
-        caps.canRename = false;
-        caps.requiresConnection = true;
-        return caps;
-    }
-
-    bool SmbBackend::buffersWritesUntilClose() const noexcept {
-        return true;
-    }
-
-    Result<void> SmbBackend::connect(const Uri& endpoint, const std::optional<Credentials>& creds) {
-        if (endpoint.smbShare().empty()) {
-            return Error::make(
-                ErrorCode::InvalidUri,
-                "SMB URI requires a share name (e.g. smb://host/share/file)"
-            );
-        }
-        // In libcurl SMB mode, validate that credentials are present if needed on actual file access.
-        (void)creds;
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->connected.insert(endpoint.endpointKey());
-        return Result<void>::success();
-    }
-
-    void SmbBackend::disconnect(const std::string& endpointKey) {
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->connected.erase(endpointKey);
-    }
-
-    bool SmbBackend::isConnected(const std::string& endpointKey) const {
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        return impl->connected.find(endpointKey) != impl->connected.end();
-    }
-
-    Result<std::vector<Entry>> SmbBackend::list(
-        const Uri&,
-        const std::optional<Credentials>&
-    ) {
-        return Error::make(
-            ErrorCode::UnsupportedOperation,
-            "SMB directory browsing requires libsmb2 (install libsmb2 or configure with -DKITFS_FETCH_LIBSMB2=ON)"
-        );
-    }
-
-    Result<Entry> SmbBackend::stat(
-        const Uri& target,
-        const std::optional<Credentials>& creds
-    ) {
-        detail::CurlEasy curl;
-        if (!curl)
-            return Error::make(ErrorCode::IoError, "Failed to initialize libcurl handle");
-
-        char errBuf[CURL_ERROR_SIZE] {};
-        const std::string url = toSmbUrl(target);
-        detail::applyCommonCurlOptions(curl.get(), errBuf, creds, false, true);
-        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl.get(), CURLOPT_NOBODY, 1L);
-
-        const CURLcode rc = curl_easy_perform(curl.get());
-        const bool hadCreds = creds.has_value() && !creds->empty();
-        if (rc != CURLE_OK)
-            return detail::mapCurlError(rc, 0, errBuf, false, false, true, hadCreds);
-
-        curl_off_t cl = 0;
-        curl_easy_getinfo(curl.get(), CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
-        Entry e;
-        e.name = target.filename();
-        e.uri = target.withoutCredentials().toString(false);
-        e.type = EntryType::File;
-        e.size = cl > 0 ? static_cast<std::uint64_t>(cl) : 0;
-        return e;
-    }
-
-    Result<std::unique_ptr<InputStream>> SmbBackend::openRead(
-        const Uri& target,
-        const std::optional<Credentials>& creds
-    ) {
-        detail::CurlEasy curl;
-        if (!curl)
-            return Error::make(ErrorCode::IoError, "Failed to initialize libcurl handle");
-
-        char errBuf[CURL_ERROR_SIZE] {};
-        std::vector<std::uint8_t> data;
-        const std::string url = toSmbUrl(target);
-        detail::applyCommonCurlOptions(curl.get(), errBuf, creds, false, true);
-        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, writeVecCb);
-        curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &data);
-
-        const CURLcode rc = curl_easy_perform(curl.get());
-        const bool hadCreds = creds.has_value() && !creds->empty();
-        if (rc != CURLE_OK)
-            return detail::mapCurlError(rc, 0, errBuf, false, false, true, hadCreds);
-
-        return std::unique_ptr<InputStream>(new MemoryInputStream(std::move(data)));
-    }
-
-    Result<std::unique_ptr<OutputStream>> SmbBackend::openWrite(
-        const Uri& target,
-        WriteMode mode,
-        const std::optional<Credentials>& creds
-    ) {
-        return std::unique_ptr<OutputStream>(new MemoryOutputStream(
-            [this, target, mode, creds](std::vector<std::uint8_t>&& data) {
-                return writeAllBytes(target, mode, data, creds);
-            }
-        ));
-    }
-
-    Result<void> SmbBackend::writeAllBytes(
-        const Uri& target,
-        WriteMode,
-        std::span<const std::uint8_t> data,
-        const std::optional<Credentials>& creds
-    ) {
-        detail::CurlEasy curl;
-        if (!curl)
-            return Error::make(ErrorCode::IoError, "Failed to initialize libcurl handle");
-
-        char errBuf[CURL_ERROR_SIZE] {};
-        SpanReader reader { data.data(), data.size(), 0 };
-        const std::string url = toSmbUrl(target);
-        detail::applyCommonCurlOptions(curl.get(), errBuf, creds, false, true);
-        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl.get(), CURLOPT_UPLOAD, 1L);
-        curl_easy_setopt(curl.get(), CURLOPT_READFUNCTION, readSpanCb);
-        curl_easy_setopt(curl.get(), CURLOPT_READDATA, &reader);
-        curl_easy_setopt(curl.get(), CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(data.size()));
-
-        const CURLcode rc = curl_easy_perform(curl.get());
-        const bool hadCreds = creds.has_value() && !creds->empty();
-        if (rc != CURLE_OK)
-            return detail::mapCurlError(rc, 0, errBuf, false, false, true, hadCreds);
-
-        return Result<void>::success();
-    }
-
-    Result<void> SmbBackend::mkdir(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(
-            ErrorCode::UnsupportedOperation,
-            "SMB mkdir requires libsmb2 (install libsmb2 or configure with -DKITFS_FETCH_LIBSMB2=ON)"
-        );
-    }
-
-    Result<void> SmbBackend::remove(const Uri&, bool, const std::optional<Credentials>&) {
-        return Error::make(
-            ErrorCode::UnsupportedOperation,
-            "SMB delete requires libsmb2 (install libsmb2 or configure with -DKITFS_FETCH_LIBSMB2=ON)"
-        );
-    }
-
-    Result<void> SmbBackend::rename(const Uri&, const Uri&, const std::optional<Credentials>&) {
-        return Error::make(
-            ErrorCode::UnsupportedOperation,
-            "SMB rename requires libsmb2 (install libsmb2 or configure with -DKITFS_FETCH_LIBSMB2=ON)"
-        );
-    }
-
-#else
-
-    struct SmbBackend::Impl {};
-
-    SmbBackend::SmbBackend() : impl(std::make_unique<Impl>()) {}
-    SmbBackend::~SmbBackend() = default;
-
-    BackendCapabilities SmbBackend::capabilities() const noexcept {
-        return { false, false, false, false, false, false, false, true };
-    }
-
-    bool SmbBackend::buffersWritesUntilClose() const noexcept { return false; }
-
-    Result<void> SmbBackend::connect(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    void SmbBackend::disconnect(const std::string&) {}
-    bool SmbBackend::isConnected(const std::string&) const { return false; }
-
-    Result<std::vector<Entry>> SmbBackend::list(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<Entry> SmbBackend::stat(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<std::unique_ptr<InputStream>> SmbBackend::openRead(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<std::unique_ptr<OutputStream>> SmbBackend::openWrite(
-        const Uri&, WriteMode, const std::optional<Credentials>&
-    ) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<void> SmbBackend::writeAllBytes(
-        const Uri&, WriteMode, std::span<const std::uint8_t>, const std::optional<Credentials>&
-    ) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<void> SmbBackend::mkdir(const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<void> SmbBackend::remove(const Uri&, bool, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
-    }
-
-    Result<void> SmbBackend::rename(const Uri&, const Uri&, const std::optional<Credentials>&) {
-        return Error::make(ErrorCode::UnsupportedProtocol, "SMB support disabled in this build");
     }
 
 #endif

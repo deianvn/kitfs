@@ -8,6 +8,7 @@
 #include "Favourites.hpp"
 #include "FileSystem.hpp"
 #include "Resource.hpp"
+#include "RecycleBin.hpp"
 #include "Stream.hpp"
 #include "Types.hpp"
 #include "Uri.hpp"

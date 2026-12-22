@@ -1,27 +1,153 @@
 # KitFS
 
-**KitFS** is an embeddable C++20 virtual filesystem, resource access library, and **adaptive TV & Phone `kit2d` v0.7 file browser & editor** built for living-room and mobile apps like **MovieBlast** and **RetroBlast**.
+KitFS is a C++20 file API for local storage, WebDAV, FTP and SMB. You can use it
+without a window, or embed the optional file browser in a Kit2D application.
 
-It gives host applications two things through one cohesive API:
-1. **Protocol-agnostic Resource Access (`KitFS::kitfs`)** — Host apps open, stream, stat, read, write, copy, move, and materialize files from **Local**, **WebDAV/WebDAVS**, **FTP/FTPS**, and **SMB/SMBS** without knowing anything about the underlying protocol. Includes LAN server auto-discovery (mDNS/Bonjour + fast subnet probe), encrypted persistent credentials vault, Page 1 folder favourites, and legacy filename encoding support (`cp1251`, `cp1253`, `koi8-r`, etc.).
-2. **Adaptive TV & Phone File Browser (`KitFS::ui`)** — A zero-dependency `kit2d` UI (`BrowserView` widget and drop-in `BrowserStage`) with a built-in Unicode bitmap font (ASCII, Cyrillic, Greek, Latin-Extended), pixel icons, non-blocking async progress overlays, and automatic form-factor adaptation for **10-foot TVs** and **touchscreen phones**.
+| I need... | Link | Start here |
+|---|---|---|
+| File access, streams, transfers or archives | `KitFS::core` | [FileSystem](include/kitfs/FileSystem.hpp) and [Resource](include/kitfs/Resource.hpp) |
+| A complete browser screen | `KitFS::ui` | [BrowserStage](include/kitfs/ui/BrowserStage.hpp) and the [runnable demo](demo/Main.cpp) |
+| A browser inside my existing UI | `KitFS::ui` | [BrowserView](include/kitfs/ui/BrowserView.hpp) and [BrowserConfig](include/kitfs/ui/BrowserConfig.hpp) |
 
----
+## Add KitFS to an application
+
+Use CMake 3.24 or newer. The core needs Threads and ZLIB. See [protocol support](#protocol-support)
+for optional dependencies. Only the UI needs Kit2D (0.7.1 or newer in the 0.7 series).
+
+```cmake
+# Source checkout. Omit the first line for a core-only subproject.
+set(KITFS_BUILD_UI ON)
+add_subdirectory(../kitfs kitfs-build)
+target_link_libraries(my_app PRIVATE KitFS::ui) # Includes KitFS::core
+```
+
+The UI reuses an existing `Kit2D::scene` target. Otherwise set
+`KITFS_KIT2D_SOURCE_DIR` to a checkout, place `kit2d` next to `kitfs`, or install
+Kit2D and set `CMAKE_PREFIX_PATH`. Kit2D supplies all drawing, fonts and input.
+The core does not look for Kit2D.
+
+```cmake
+# Installed SDK, instead of add_subdirectory. The core component never imports the UI.
+find_package(KitFS 0.2 CONFIG REQUIRED COMPONENTS core)
+target_link_libraries(my_app PRIVATE KitFS::core)
+```
+
+For the installed browser, request `COMPONENTS ui` and link `KitFS::ui`.
+The [consumer project](tests/consumer) builds both configurations.
+
+## Read a directory
+
+```cpp
+#include <kitfs/kitfs.hpp>
+#include <iostream>
+
+void printDirectory(kitfs::FileSystem& fs, std::string_view pathOrUri) {
+    auto directory = fs.resolve(pathOrUri);
+    if (!directory) {
+        std::cerr << directory.error().message << '\n';
+        return;
+    }
+    auto entries = directory->list();
+    if (!entries) {
+        std::cerr << entries.error().message << '\n';
+        return;
+    }
+    for (const auto& entry : *entries) std::cout << entry.name << '\n';
+}
+```
+
+- Keep `FileSystem` alive longer than its `Resource` handles, browser and workers.
+  Resources are lightweight handles; resolving a path does not read the file.
+- Use `openRead()` for streaming, `readAll(maxBytes)` for bounded data, or
+  `materializeToLocalFile()` for libraries that require a local path. Keep the
+  returned `MaterializedFile` alive while using its path. Its destructor removes
+  temporary downloads, never the original local file.
+- Core operations return `Result<T>`. Check it before accessing the value.
+  Use `error().code` for decisions and `error().message` for diagnostics.
+
+## Embed a browser
+
+### Drop-in screen
+
+Create a `BrowserStage` with a live `kit2d::Application`. The stage owns its view
+and handles preparation, input, timers and rendering.
+
+```cpp
+#include <kitfs/ui/ui.hpp>
+#include <kit2d/core.hpp>
+
+void showPicker(kit2d::Application& app, kitfs::FileSystem& fs,
+                std::function<void(kitfs::Resource)> onPick) {
+    kitfs::ui::BrowserConfig config;
+    config.title = "Choose a video";
+    config.content.filter = kitfs::ui::Filter::VIDEO;
+    config.content.actions = kitfs::ui::Actions::NONE;
+    config.desktopMouse = kit2d::deviceFormFactor() == kit2d::DeviceFormFactor::Desktop;
+    config.autoDiscovery = false;
+    config.callbacks.onOpenFile = std::move(onPick);
+    config.callbacks.onRequestClose = [&app] { app.close(); };
+
+    auto stage = std::make_unique<kitfs::ui::BrowserStage>(app, fs, std::move(config));
+    stage->controller().openPath(".");
+    app.setStage(std::move(stage));
+}
+```
+
+Use `openSourcesRoot()` to show configured mounts instead of an initial directory.
+Set `mode = BrowserMode::SelectDirectory` and `callbacks.onSelectDirectory` for a
+folder picker. Callbacks run on the host thread; avoid blocking work there.
+An asynchronous `openPath()` returning true means the request started, not that
+the listing is ready. Use `onDirectoryChanged` for completion and `toast()` for errors.
+
+### Existing Kit2D loop
+
+Create one `BrowserView(fs, config)` and call `prepare()` on the graphics thread.
+Open the initial path through `view.controller()`. For each frame choose **one**
+input path:
+
+```cpp
+// Host owns the frame loop. The viewport maps the render coordinates into the browser.
+auto frame = window.pollEvents();
+if (frame.quitRequested) return;
+view.update(frame, dt, &viewport);
+batch.setProjection(viewport.getProjection());
+batch.begin(graphics);
+view.render(batch, {0, 0, 1280, 720});
+batch.end();
+```
+
+- For a `kit2d::Window::loop()` callback, use `view.update(window.getInput(), dt, &viewport)`
+  instead. Do not poll a second time or call `tick()` after `update()`.
+- If the app remaps controls or owns overlays, forward only unconsumed input:
+  call `view.handleInput(event, &viewport)` for each `frame.pointerEvents` entry
+  in order. Map navigation to `controller().handleCommand()`, route text when
+  `wantsTextInput()` is true, and call `view.tick(dt)` once. Rebuild the atlas
+  with `view.rebuildGraphics()` on `frame.renderReset`.
+- Omit the viewport when the host already uses browser coordinates. For a
+  draggable phone layout, poll with `kit2d::MouseMode::EmulateTouch`.
+
+### Migrating from 0.1
+
+`KitFS::kitfs` remains an alias for `KitFS::core`. Enable `KITFS_BUILD_UI` when
+embedding the UI. Replace positional theme/options arguments with `BrowserConfig`:
+assign `theme`, `content` and `callbacks` before construction. Views now default
+to asynchronous operations; set `asyncOperations = false` for synchronous tests.
+Replace the old pointer/gesture argument lists with Kit2D events. Bitmap glyphs
+and UTF-8 helpers moved to `<kit2d/core/BitmapFont.hpp>` in namespace `kit2d`.
 
 ## Browser action flags, custom actions and file filters
 
-Pass `BrowserOptions` to `BrowserController(fs, options)`,
-`BrowserView(fs, theme, options)`, or as the last `BrowserStage` argument.
-Existing callers keep all built-in actions. The TV rail and phone action sheet
-use the same policy; disabled action groups cannot be invoked through the controller.
+Use `config.content` to configure a view or stage. Call `controller.setOptions()`
+to replace its filter, built-in action groups and custom actions together without
+fetching the directory again. The rail, touch sheet and desktop popup use the
+same policy.
 
 ```cpp
 using namespace kitfs::ui;
-BrowserOptions options;
-options.actions = Actions::CLIPBOARD | Actions::SELECT | Actions::ARCHIVE |
-                  Actions::OPEN_WITH | Actions::FAVOURITES | Actions::COPY_PATH;
-options.filter = Filter::VIDEO | Filter::IMAGE; // Or Filter::AVI alone.
-BrowserView files(fs, {}, std::move(options));
+BrowserConfig config;
+config.content.actions = Actions::CLIPBOARD | Actions::SELECT | Actions::ARCHIVE;
+config.content.filter = Filter::VIDEO | Filter::IMAGE;
+BrowserView files(fs, std::move(config));
 ```
 
 `CLIPBOARD` covers Copy/Cut/Paste. `ARCHIVE` adds Compress to ZIP and the existing
@@ -32,6 +158,56 @@ decides how to open a chooser, install an APK, or run a supported executable.
 No launch occurs simply because a file appears in the list.
 FileBlast prepares remote APKs on a background worker in its private cache before
 opening the system installer; normal remote browsing and playback stay streamed.
+
+### Recycling, permanent deletion and restore
+
+`Actions::RECYCLE` enables **Move to Recycle Bin**, **Restore** and **Restore All**.
+`Actions::DELETE` enables **Delete Permanently...**. Both groups are included in
+`Actions::ALL`; file pickers should explicitly select their permitted groups
+(or use `Actions::NONE`).
+
+- **Move to Recycle Bin** immediately asks the OS to recycle the focused file,
+  folder or selection, without an application confirmation dialog. It is local-only.
+  An unsupported volume or a native failure produces an error; KitFS never falls
+  back to permanently deleting the item.
+- **Delete Permanently...** opens an explicit confirmation showing the target
+  names and count. **Cancel** is selected initially; Back also cancels. Confirmed
+  deletion includes directory contents. This works locally and on writable
+  remote backends that support deletion. Deleting a local symbolic link removes
+  the link, not its target.
+- **Recycle Bin** appears in Sources only when the native integration supports
+  listing the system bin, restoring, and permanently deleting its contents. It
+  contains OS-reported items, including those recycled by other applications,
+  independent of the browser's file filter. KitFS does not keep a private index
+  or browse undocumented trash directories.
+- In the bin, use **Restore** for a focused item or selection, **Restore All**
+  for all listed items, or **Delete Permanently...** for confirmed deletion.
+  Restoring never overwrites an existing destination. Missing original folders,
+  conflicting names and permission failures remain explicit errors; KitFS does
+  not invent a replacement location.
+- Batches stop on the first failure and report the completed count. Cancellation
+  takes effect before the next top-level item; it does not undo completed work
+  or interrupt an OS deletion already in progress.
+
+| Native integration | Move to bin | In-app system bin / restore |
+|---|---|---|
+| macOS | `NSFileManager` Trash API | Hidden: no supported full listing/restore API is used |
+| Linux with GIO | `g_file_trash` | Available when the desktop's GVfs `trash:///` service is supported |
+| Linux without GIO, Android, tvOS, other builds | Unavailable | Hidden; no KitFS-managed substitute |
+
+Linux builds discover `gio-2.0` with pkg-config when available. GIO/GLib retains
+its LGPL licensing; GVfs is a system service, not bundled by KitFS. macOS uses
+Foundation, not a UI toolkit. All browser rendering and input remain in Kit2D.
+
+For core-only integration, use `resource.moveToRecycleBin()` or
+`fs.moveToRecycleBin(uri)` and check the returned `Result<void>`. The
+[`RecycleBin`](include/kitfs/RecycleBin.hpp) service is available through
+`fs.recycleBin()` for capability queries and native item operations. IDs returned
+by `list()` are opaque: pass them to `restore()` / `deletePermanently()`, never
+to VFS operations. `Resource::remove()` remains an unconditional permanent-delete
+API; confirmation is a browser responsibility. Embedders may supply another
+native `RecycleBin` implementation as the optional second `FileSystem` constructor
+argument; it must preserve the no-fallback and no-overwrite contracts.
 
 To provide an application-specific menu, disable the built-ins and register
 custom actions in their desired display order:
@@ -44,7 +220,7 @@ options.customActions = {
     {"play", "Play", [&](kitfs::Resource file) { play(file); }},
     {"restart", "Play from Beginning", [&](kitfs::Resource file) { playFromBeginning(file); }}
 };
-BrowserController browser(fs, std::move(options));
+files.controller().setOptions(std::move(options));
 ```
 
 Each custom action has a unique ID, label and handler, plus optional file/folder
@@ -68,10 +244,12 @@ classic ZIP limits (under 4 GiB per archive and 65,535 entries).
 
 ### Smooth fonts and held navigation
 
-When Kit2D is built with `KIT2D_BUILD_TEXT=ON`, KitFS uses `Kit2D::text` and its
-bundled Noto Sans font. Rendered labels are cached as antialiased GPU textures;
+When Kit2D is built with `KIT2D_BUILD_TEXT=ON`, KitFS uses `Kit2D::text` and
+the bundled Noto Sans font. Rendered labels are cached as antialiased GPU textures;
 icons still share the compact atlas. `BrowserView::setFont(path, pixelScale)`
-selects another font. The bitmap fallback remains available without SDL3_ttf.
+selects another font. The Kit2D bitmap fallback works without the text module.
+Installed hosts can point `setFont()` at `share/kitfs/fonts/NotoSans-Regular.ttf`
+under their installation prefix or bundle their own font.
 Android hosts package `kitfs/assets` in their APK assets. The font and dependency
 license notices are included there.
 
@@ -89,12 +267,14 @@ Avoid forwarding OS repeat events as extra commands when using this API.
 - **TV / Desktop layout** (wide landscape screens without touch): persistent **File List + Actions Rail** on the right.
 - **Phone / Touch layout** (portrait/narrow screens where `height > width` or `width < 820`, or once real touch input is detected): full-width file list, larger touch rows (`>= 56px`), top-left **`< BACK`** button, vertical finger drag-scrolling, **hold-finger-for-Actions** bottom sheet with haptic feedback, and a bottom quick-action bar when Select Mode or Clipboard is active.
 
+Desktop hosts can call `browserView.setDesktopMouseMode(true)` independently of the layout. Right-click opens a compact menu at the pointer, and holding the left button no longer opens the touch sheet. Click an action to run it, or click outside or press `Escape` to dismiss. Finger long-press and D-pad navigation are unchanged.
+
 ### TV Navigation & Editing Contract (Remote / Gamepad / Keyboard)
 
 | Context | Input | Action |
 |---|---|---|
 | **File List** | `Up` / `Down` (D-Pad / Arrows / `W`/`S` / Scroll) | Move strictly vertically through files and folders |
-| **File List** | `Right` (D-Pad Right / Arrow Right / `D` / Right-Click) | **Always** enters the **Actions Rail** (`Extract`, `Extract (Auto)` for `.zip`/`.rar` files, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
+| **File List** | `Right` (D-Pad Right / Arrow Right / `D` / Right-Click by default) | Enters the **Actions Rail** (`Extract`, `Extract (Auto)` for `.zip`/`.rar` files, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
 | **File List** | `Confirm` (`Enter` / `Space` / Gamepad `A` / Click) | Normal mode: open folder or open file (`onOpenFile(Resource)`). **Select mode**: toggle file selection |
 | **File List** | `Back` (`Escape` / `Backspace` / Gamepad `B`) | Exit Select mode (if active), or navigate up to parent folder / Sources |
 | **Actions Rail** | `Right` or `Down` / `Up` | Step through **`Copy` → `Cut` → `Paste` → `Select` → `Favourite` → `Copy Path`** (with **`Extract` → `Extract (Auto)`** prepended when a `.zip` or `.rar` archive is focused) |
@@ -149,82 +329,21 @@ KitFS lets adopting apps supply their preferred fallback filename encoding (defa
 
 ---
 
-## Embedding for TV & Phone
+## Source map
 
-KitFS detects if `Kit2D::scene` is already defined by your project and reuses it cleanly without duplicating `kit2d` or SDL3.
-
-### CMake
-
-```cmake
-add_subdirectory(../kitfs kitfs-build)
-target_link_libraries(my_app PRIVATE KitFS::kitfs KitFS::ui)
-```
-
-Or link only `KitFS::kitfs` if you want the protocol-agnostic VFS without UI.
-
-### Option A: Using `BrowserStage` (`kit2d::Application`)
-
-`BrowserStage` handles gamepad, keyboard, mouse, and multi-touch automatically via `BrowserView::update(getInput(), dt, &getViewport())`:
-
-```cpp
-#include <kitfs/kitfs.hpp>
-#include <kitfs/ui/ui.hpp>
-
-// App supplies default legacy filename encoding (valid UTF-8 is always preserved)
-kitfs::FileSystem fs(kitfs::TextEncoding::Cp1251);
-fs.credentials().enablePersistence(dataDir / "credentials.vault");
-fs.favourites().enablePersistence(dataDir / "favourites.cfg");
-
-// TV (16:9 landscape; LayoutMode::Auto picks TV layout):
-auto browser = std::make_unique<kitfs::ui::BrowserStage>(app, fs, kitfs::ui::Theme {}, 1280.0f, 720.0f);
-
-// Phone (portrait viewport; LayoutMode::Auto automatically picks Phone layout):
-// auto browser = std::make_unique<kitfs::ui::BrowserStage>(app, fs, kitfs::ui::Theme {}, 480.0f, 860.0f);
-// browser->view().setLayoutMode(kitfs::ui::LayoutMode::Phone); // Optional: keep Phone layout in landscape too
-// browser->view().setLongPressDuration(0.45f);                 // Optional: adjust hold duration
-
-browser->controller().setCallbacks({
-    .onOpenFile = [](kitfs::Resource file) {
-        // Protocol-agnostic: works identically for Local, WebDAV, FTP, and SMB
-        auto bytes = file.readAll();
-        // Or materialize remote files to an RAII-managed temp path for legacy C libraries:
-        auto localFile = file.materializeToLocalFile();
-        if (localFile) {
-            openInApp(localFile->path(), file.displayName());
-        }
-    }
-});
-app.setStage(std::move(browser));
-```
-
-### Option B: Embedded `BrowserView` in a Custom SDL3 Loop (MovieBlast / RetroBlast)
-
-If your host app runs its own SDL3 loop instead of `kit2d::Application`:
-
-```cpp
-// 1. Advance animations, async progress modals, and touch long-press timer every frame
-browserView.tick(dt);
-
-// 2. Forward TV / remote / keyboard commands
-browserView.controller().handleCommand(kitfs::ui::NavCommand::Down);
-
-// 3. Forward phone finger events (SDL_EVENT_FINGER_DOWN/MOTION/UP/CANCELED; skip SDL_TOUCH_MOUSEID mouse events)
-browserView.handleTouchInput(kitfs::ui::TouchPhase::Down,   x, y, &viewport);
-browserView.handleTouchInput(kitfs::ui::TouchPhase::Move,   x, y, &viewport);
-browserView.handleTouchInput(kitfs::ui::TouchPhase::Up,     x, y, &viewport);
-browserView.handleTouchInput(kitfs::ui::TouchPhase::Cancel, x, y, &viewport);
-
-// 4. Render into your active kit2d::SpriteBatch with TV or Phone bounds
-browserView.render(spriteBatch, kit2d::Rect { 0, 0, viewW, viewH });
-```
-
-> **Desktop preview tip:** Calling `browserView.setLayoutMode(kitfs::ui::LayoutMode::Phone)` lets you test Phone mode with a desktop mouse too—clicking and holding over a row opens the Context Actions bottom sheet just like holding a finger on a phone.
+- [Core](src/core): handles, operations, transfers and materialization. Archive
+  readers and discovery providers have their own directories.
+- [Backends](src/backends): protocol implementations and directory listing parsers.
+- [Controller](src/ui/controller): navigation, visible actions, selection, dialogs
+  and jobs. [View](src/ui/view): input, geometry, hit testing and drawing.
+- [Public headers](include/kitfs): the supported integration surface. Applications
+  do not need private source directories or native platform headers.
 
 ---
 
 ## Building & Testing
 
-### Headless Build + Full Test Suite (no SDL window required)
+### Headless test suite
 
 ```sh
 cmake -S . -B build-headless -DKIT2D_BACKEND=external
@@ -232,13 +351,19 @@ cmake --build build-headless --parallel
 ctest --test-dir build-headless --output-on-failure
 ```
 
-### Standalone TV/Desktop Demo (`kit2d` v0.7 + SDL3)
+### Standalone demo and installed consumer
 
 ```sh
-cmake -S . -B build -DKIT2D_USE_BUNDLED_SDL3=ON
+cmake -S . -B build -DKITFS_BUILD_UI=ON
 cmake --build build --parallel
 ./build/kitfs-demo /path/to/start/dir
+cmake --install build --prefix "$PWD/build/sdk"
+cmake -S tests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/build/sdk" -DWITH_BROWSER=ON
+cmake --build build/consumer --parallel
 ```
+
+For a core-only build set `-DKITFS_BUILD_UI=OFF`. To omit network backends set
+`-DKITFS_ENABLE_CURL=OFF -DKITFS_ENABLE_LIBSMB2=OFF`. ZLIB is still required.
 
 Optional environment variables for the demo:
 - `KITFS_WEBDAV_URL=webdav://host:port/path`

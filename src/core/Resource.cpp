@@ -181,6 +181,11 @@ namespace kitfs {
         return fileSystem->remove(resourceUri, recursive);
     }
 
+    Result<void> Resource::moveToRecycleBin() const {
+        if (auto result = requireValid(); !result) return result.error();
+        return fileSystem->moveToRecycleBin(resourceUri);
+    }
+
     Result<Resource> Resource::rename(std::string_view newName) const {
         if (auto v = requireValid(); !v)
             return v.error();
