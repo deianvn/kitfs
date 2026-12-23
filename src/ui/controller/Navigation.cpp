@@ -4,9 +4,56 @@
 
 namespace kitfs::ui {
 
+    void BrowserController::openSettings() {
+        if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail) return;
+        pane = FocusPane::SettingsRail;
+        settingIndex = 0;
+        setNavigationHeld(0);
+    }
+
+    void BrowserController::closeSettings() {
+        if (pane == FocusPane::SettingsRail) pane = FocusPane::FileList;
+        setNavigationHeld(0);
+    }
+
+    std::string BrowserController::settingLabel(int index) const {
+        switch (index) {
+        case 0: return "Hidden files";
+        case 1: return "Filename encoding";
+        default: return {};
+        }
+    }
+
+    std::string BrowserController::settingValue(int index) const {
+        switch (index) {
+        case 0: return showHidden ? "Show" : "Hide";
+        case 1: return std::string(textEncodingDisplayName(fs.fallbackFilenameEncoding()));
+        default: return {};
+        }
+    }
+
+    void BrowserController::activateSetting(int index) {
+        if (pane != FocusPane::SettingsRail || index < 0 || index >= settingCount) return;
+        settingIndex = index;
+        if (index == 0) setShowHiddenFiles(!showHidden);
+        else {
+            const auto& encodings = supportedTextEncodings();
+            const auto current = std::find_if(encodings.begin(), encodings.end(), [this](const auto& item) {
+                return item.encoding == fs.fallbackFilenameEncoding();
+            });
+            const auto next = current == encodings.end() ? 0 : (current - encodings.begin() + 1) % encodings.size();
+            fs.setFallbackFilenameEncoding(encodings[next].encoding);
+            refresh();
+            returnToSettings = isBusy();
+        }
+        if (callbacks.onSettingsChanged) callbacks.onSettingsChanged(showHidden, fs.fallbackFilenameEncoding());
+        // Refresh can rebuild directory/source rows; preserve the settings focus.
+        if (!isBusy() && !credsModal) pane = FocusPane::SettingsRail;
+    }
+
     void BrowserController::setNavigationHeld(int direction) {
         direction = direction < 0 ? -1 : direction > 0 ? 1 : 0;
-        if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail) direction = 0;
+        if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail && pane != FocusPane::SettingsRail) direction = 0;
         if (direction == heldNavigation) return;
         heldNavigation = direction;
         navigationTimer = 0;
@@ -47,6 +94,12 @@ namespace kitfs::ui {
 
     void BrowserController::handleCommand(NavCommand command) {
         switch (pane) {
+            case FocusPane::SettingsRail:
+                if (command == NavCommand::Back || command == NavCommand::Right || command == NavCommand::Left) closeSettings();
+                else if (command == NavCommand::Up) settingIndex = (settingIndex + settingCount - 1) % settingCount;
+                else if (command == NavCommand::Down) settingIndex = (settingIndex + 1) % settingCount;
+                else if (command == NavCommand::Confirm) activateSetting(settingIndex);
+                break;
             case FocusPane::FileList: handleListCommand(command); break;
             case FocusPane::ActionsRail: handleRailCommand(command); break;
             case FocusPane::ContextMenu: handleContextMenuCommand(command); break;
@@ -68,7 +121,7 @@ namespace kitfs::ui {
                 clampScroll();
                 break;
             case NavCommand::Right: enterActionsRail(); break;
-            case NavCommand::Left: break;
+            case NavCommand::Left: openSettings(); break;
             case NavCommand::Confirm: activateFocusedRow(); break;
             case NavCommand::Back:
                 if (selectMode) exitSelectMode();
@@ -162,7 +215,7 @@ namespace kitfs::ui {
     }
 
     void BrowserController::rightClickFileRow(int index) {
-        if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail)
+        if (pane != FocusPane::FileList && pane != FocusPane::ActionsRail && pane != FocusPane::SettingsRail)
             return;
         if (index >= 0 && index < static_cast<int>(rowList.size())) {
             rowIndex = index;

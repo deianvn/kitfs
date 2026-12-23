@@ -309,3 +309,62 @@ KITFS_TEST(CopyPathActionAndAsyncProgressForSlowOpenAndCopy) {
     ctrl.activateAction(ActionKind::CopyPath);
     CHECK_EQ(clipboardText, (tmp.root / "dest" / "Big.mkv").string());
 }
+
+KITFS_TEST(SettingsAreReachableFromRootAndDirectoryWithoutChangingFileSelection) {
+    TempDir tmp;
+    FileSystem fs;
+    BrowserController ctrl(fs);
+    ctrl.setAutoDiscoveryEnabled(false);
+    ctrl.setAsyncOperationsEnabled(false);
+    ctrl.openSourcesRoot();
+    const int rootRow = ctrl.focusedRowIndex();
+    ctrl.handleCommand(NavCommand::Left);
+    CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
+    ctrl.handleCommand(NavCommand::Confirm);
+    CHECK(ctrl.showHiddenFiles());
+    CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
+    ctrl.handleCommand(NavCommand::Right);
+    CHECK(ctrl.focusPane() == FocusPane::FileList);
+    CHECK_EQ(ctrl.focusedRowIndex(), rootRow);
+    CHECK(ctrl.openPath(tmp.root.string()));
+    const auto directory = ctrl.currentDirectory();
+    ctrl.handleCommand(NavCommand::Left);
+    ctrl.handleCommand(NavCommand::Down);
+    CHECK_EQ(ctrl.focusedSetting(), 1);
+    const auto before = fs.fallbackFilenameEncoding();
+    ctrl.handleCommand(NavCommand::Confirm);
+    CHECK(fs.fallbackFilenameEncoding() != before);
+    CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
+    ctrl.handleCommand(NavCommand::Back);
+    CHECK(ctrl.currentDirectory() == directory);
+    CHECK(ctrl.focusPane() == FocusPane::FileList);
+}
+
+KITFS_TEST(EncodingSettingsReturnAfterAsyncRefreshAndNotifyTheHost) {
+    TempDir tmp;
+    FileSystem fs;
+    int notifications = 0;
+    TextEncoding savedEncoding = TextEncoding::Auto;
+    BrowserCallbacks callbacks;
+    callbacks.onSettingsChanged = [&](bool, TextEncoding encoding) { ++notifications; savedEncoding = encoding; };
+    BrowserController ctrl(fs, {}, callbacks);
+    ctrl.setAutoDiscoveryEnabled(false);
+    ctrl.setAsyncOperationsEnabled(true);
+    auto wait = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (ctrl.isBusy() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ctrl.tick(0.01f);
+        }
+        CHECK(!ctrl.isBusy());
+    };
+    CHECK(ctrl.openPath(tmp.root.string()));
+    wait();
+    ctrl.openSettings();
+    ctrl.activateSetting(1);
+    wait();
+    CHECK_EQ(notifications, 1);
+    CHECK(savedEncoding == fs.fallbackFilenameEncoding());
+    CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
+    CHECK_EQ(ctrl.focusedSetting(), 1);
+}

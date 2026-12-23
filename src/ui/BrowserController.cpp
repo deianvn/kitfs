@@ -90,10 +90,14 @@ namespace kitfs::ui {
 
     void BrowserController::tick(float deltaTime) {
         pollAsyncJob(deltaTime);
+        if (returnToSettings && !isBusy() && pane == FocusPane::FileList) {
+            returnToSettings = false;
+            pane = FocusPane::SettingsRail;
+        }
         if (filterRefreshPending && !isBusy() && !credsModal && !conflictModal && !deleteModal) {
             refreshVisibleRows();
         }
-        if (heldNavigation && (pane == FocusPane::FileList || pane == FocusPane::ActionsRail)) {
+        if (heldNavigation && (pane == FocusPane::FileList || pane == FocusPane::ActionsRail || pane == FocusPane::SettingsRail)) {
             navigationTimer += std::clamp(deltaTime, 0.0f, 0.1f);
             const float interval = navigationRepeating ? 0.085f : 0.35f;
             if (navigationTimer >= interval) {

@@ -101,6 +101,12 @@ namespace kitfs::ui {
         }
     };
 
+    inline Bounds settingsBounds(const kit2d::Rect& area, bool phone) {
+        return {static_cast<float>(area.x) + 12, static_cast<float>(area.y) + (phone ? 70 : 94),
+                std::min(phone ? 520.f : 420.f, static_cast<float>(area.width) - 24),
+                std::min(124.f + BrowserController::settingCount * 88.f, static_cast<float>(area.height) - (phone ? 130 : 154))};
+    }
+
     struct ContextMenuLayout {
         float x, y, width, height;
         float inset, headerH, itemH, itemGap, cancelH;

@@ -114,6 +114,13 @@ namespace kitfs::ui {
         FileSystem& fileSystem() noexcept { return fs; }
         const FileSystem& fileSystem() const noexcept { return fs; }
 
+        void openSettings();
+        void closeSettings();
+        int focusedSetting() const noexcept { return settingIndex; }
+        static constexpr int settingCount = 2;
+        std::string settingLabel(int index) const;
+        std::string settingValue(int index) const;
+        void activateSetting(int index);
         FocusPane focusPane() const noexcept { return pane; }
         bool hasOverlay() const noexcept { return pane != FocusPane::FileList && pane != FocusPane::ActionsRail; }
         bool isAtSourcesRoot() const noexcept { return atSourcesRoot; }
@@ -292,6 +299,8 @@ namespace kitfs::ui {
         std::string lastCopiedPathText;
 
         FocusPane pane { FocusPane::FileList };
+        int settingIndex { 0 };
+        bool returnToSettings { false };
         bool atSourcesRoot { true };
         bool atRecycleBin { false };
         Uri currentDir;

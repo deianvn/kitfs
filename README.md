@@ -264,16 +264,34 @@ Avoid forwarding OS repeat events as extra commands when using this API.
 ## TV vs Phone Controls & UX
 
 `BrowserView` defaults to `LayoutMode::Auto`:
-- **TV / Desktop layout** (wide landscape screens without touch): persistent **File List + Actions Rail** on the right.
-- **Phone / Touch layout** (portrait/narrow screens where `height > width` or `width < 820`, or once real touch input is detected): full-width file list, larger touch rows (`>= 56px`), top-left **`< BACK`** button, vertical finger drag-scrolling, **hold-finger-for-Actions** bottom sheet with haptic feedback, and a bottom quick-action bar when Select Mode or Clipboard is active.
+- **TV / Desktop layout** (wide landscape screens without touch): persistent **File List + Actions Rail** on the right. Left opens a Settings panel over the left side of the list; its Settings button is also clickable. Settings remain reachable at Sources root and inside directories.
+- **Phone / Touch layout** (portrait/narrow screens where `height > width` or `width < 820`, or once real touch input is detected): full-width file list, larger touch rows (`>= 56px`), top-left **`< BACK`** button and a top-right settings icon, vertical finger drag-scrolling, **hold-finger-for-Actions** bottom sheet with haptic feedback, and a bottom quick-action bar when Select Mode or Clipboard is active.
 
 Desktop hosts can call `browserView.setDesktopMouseMode(true)` independently of the layout. Right-click opens a compact menu at the pointer, and holding the left button no longer opens the touch sheet. Click an action to run it, or click outside or press `Escape` to dismiss. Finger long-press and D-pad navigation are unchanged.
+
+Phone lists follow vertical drags pixel by pixel and coast with decelerating
+momentum after a finger flick. Rows and the scrollbar move together, with partial
+rows clipped to the list and taps targeting the visible row. Touching again stops
+the coast without opening a file; cancellation, navigation, and overlays stop
+momentum too. A stationary hold before release does not fling. Mouse drags in
+phone layout are smooth but do not coast; TV navigation and mouse-wheel steps
+remain row-based. Embedded apps inherit this through the existing `handleInput()`
+and `tick()` calls, with no opt-in setting.
+
+The shared Settings panel contains **Hidden files** and **Filename encoding** (the global fallback; per-source encoding overrides still
+apply). Up/Down selects a setting and OK changes it. Right or Back closes the
+panel without changing the selected file. Phones open the same settings using
+the top-right sliders icon; tap a setting to change it, or tap outside to close.
+Settings values are session state; hosts can persist their configuration using
+the `BrowserCallbacks::onSettingsChanged` hook (hidden-files flag and filename encoding), or the controller and FileSystem APIs. The main header contains location
+and status information, rather than a row of individual settings controls.
 
 ### TV Navigation & Editing Contract (Remote / Gamepad / Keyboard)
 
 | Context | Input | Action |
 |---|---|---|
 | **File List** | `Up` / `Down` (D-Pad / Arrows / `W`/`S` / Scroll) | Move strictly vertically through files and folders |
+| **File List** | `Left` or click **Settings** | Opens the left Settings panel, including at Sources root |
 | **File List** | `Right` (D-Pad Right / Arrow Right / `D` / Right-Click by default) | Enters the **Actions Rail** (`Extract`, `Extract (Auto)` for `.zip`/`.rar` files, plus `Copy`, `Cut`, `Paste`, `Select`, `Favourite`, `Copy Path`) |
 | **File List** | `Confirm` (`Enter` / `Space` / Gamepad `A` / Click) | Normal mode: open folder or open file (`onOpenFile(Resource)`). **Select mode**: toggle file selection |
 | **File List** | `Back` (`Escape` / `Backspace` / Gamepad `B`) | Exit Select mode (if active), or navigate up to parent folder / Sources |

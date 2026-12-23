@@ -1,6 +1,8 @@
 #include "kitfs/ui/BrowserView.hpp"
 #include "Layout.hpp"
 #include <kit2d/core/Haptics.hpp>
+#include <algorithm>
+#include <cmath>
 
 namespace kitfs::ui {
 
@@ -86,9 +88,48 @@ namespace kitfs::ui {
             ctrl.handleTextInput(' ');
     }
 
+    void BrowserView::syncScroll() {
+        if (!isPhoneLayout() ||
+            expectedScroll != ctrl.scrollOffset() ||
+            (ctrl.focusPane() == FocusPane::FileList && expectedFocus != ctrl.focusedRowIndex()) ||
+            expectedRows != ctrl.rows().size() || scrollDirectory != ctrl.currentDirectory() ||
+            scrollAtSources != ctrl.isAtSourcesRoot() || scrollAtRecycleBin != ctrl.isInRecycleBin()) {
+            scrollRemainder = 0.0f;
+            scrollVelocity = 0.0f;
+        }
+        if (ctrl.focusPane() != FocusPane::FileList) scrollVelocity = 0.0f;
+        expectedScroll = ctrl.scrollOffset();
+        expectedFocus = ctrl.focusedRowIndex();
+        expectedRows = ctrl.rows().size();
+        scrollDirectory = ctrl.currentDirectory();
+        scrollAtSources = ctrl.isAtSourcesRoot();
+        scrollAtRecycleBin = ctrl.isInRecycleBin();
+    }
+
+    void BrowserView::scrollByPixels(float pixels, float rowHeight) {
+        const int maxRows = std::max(0, static_cast<int>(ctrl.rows().size()) - ctrl.visibleRowCount());
+        const float maximum = static_cast<float>(maxRows) * rowHeight;
+        const float offset = std::clamp(
+            static_cast<float>(ctrl.scrollOffset()) * rowHeight + scrollRemainder + pixels, 0.0f, maximum);
+        const int row = static_cast<int>(offset / rowHeight);
+        ctrl.scrollByRows(row - ctrl.scrollOffset());
+        scrollRemainder = offset - static_cast<float>(ctrl.scrollOffset()) * rowHeight;
+        expectedScroll = ctrl.scrollOffset();
+        expectedFocus = ctrl.focusedRowIndex();
+        if (offset <= 0.0f || offset >= maximum) scrollVelocity = 0.0f;
+    }
+
     void BrowserView::tick(float deltaTime) {
         pulseTime += deltaTime;
         ctrl.tick(deltaTime);
+        syncScroll();
+        if (!touchState.active && scrollVelocity != 0.0f && deltaTime > 0.0f) {
+            constexpr float friction = 7.0f;
+            const float decay = std::exp(-friction * deltaTime);
+            scrollByPixels(scrollVelocity * (1.0f - decay) / friction, computeLayout(lastBounds).rowH);
+            scrollVelocity *= decay;
+            if (std::abs(scrollVelocity) < 5.0f) scrollVelocity = 0.0f;
+        }
 
         // Long-press detection: holding a finger stationary over a file/folder row opens Context Actions!
         if (touchState.active && (touchState.fromTouch || !desktopMouseMode) &&
@@ -127,16 +168,21 @@ namespace kitfs::ui {
         if (viewport)
             pos = viewport->unproject(pos);
 
+        syncScroll();
         const ComputedLayout layout = computeLayout(lastBounds);
         constexpr float kDragThresholdPx = 14.0f;
 
         switch (phase) {
             case TouchPhase::Down: {
+                const bool interrupted = std::abs(scrollVelocity) > 5.0f;
+                scrollVelocity = 0.0f;
                 touchState = {};
                 touchState.active = true;
                 touchState.fromTouch = !fromMouse;
                 touchState.startPos = pos;
                 touchState.lastPos = pos;
+                touchState.lastMoveTime = pulseTime;
+                touchState.interruptedScroll = interrupted;
                 if (ctrl.focusPane() == FocusPane::FileList) {
                     touchState.pressedRowIndex = hitTestFileRow(layout, pos.x, pos.y);
                 }
@@ -151,15 +197,24 @@ namespace kitfs::ui {
                     (dx * dx + dy * dy) > (kDragThresholdPx * kDragThresholdPx)) {
                     touchState.dragging = true;
                 }
-                if (touchState.dragging && ctrl.focusPane() == FocusPane::FileList) {
-                    touchState.dragAccumY += (pos.y - touchState.lastPos.y);
-                    while (touchState.dragAccumY <= -layout.rowH) {
-                        ctrl.scrollByRows(+1);
-                        touchState.dragAccumY += layout.rowH;
-                    }
-                    while (touchState.dragAccumY >= layout.rowH) {
-                        ctrl.scrollByRows(-1);
-                        touchState.dragAccumY -= layout.rowH;
+                if (touchState.dragging && ctrl.focusPane() == FocusPane::FileList &&
+                    touchState.pressedRowIndex >= 0) {
+                    const float pixels = touchState.lastPos.y - pos.y;
+                    if (layout.phone) {
+                        if (pixels != 0.0f) {
+                            const float elapsed = std::max(1.0f / 120.0f, pulseTime - touchState.lastMoveTime);
+                            const float velocity = std::clamp(pixels / elapsed, -4000.0f, 4000.0f);
+                            scrollVelocity = scrollVelocity * 0.35f + velocity * 0.65f;
+                            scrollByPixels(pixels, layout.rowH);
+                            touchState.lastMoveTime = pulseTime;
+                        }
+                    } else {
+                        touchState.dragAccumY += pixels;
+                        const int rows = static_cast<int>(touchState.dragAccumY / layout.rowH);
+                        ctrl.scrollByRows(rows);
+                        touchState.dragAccumY -= static_cast<float>(rows) * layout.rowH;
+                        expectedScroll = ctrl.scrollOffset();
+                        expectedFocus = ctrl.focusedRowIndex();
                     }
                 }
                 touchState.lastPos = pos;
@@ -168,9 +223,11 @@ namespace kitfs::ui {
             case TouchPhase::Up: {
                 if (!touchState.active)
                     return;
-                const bool wasDragging = touchState.dragging;
+                const bool wasDragging = touchState.dragging || touchState.interruptedScroll;
                 const bool wasLongPress = touchState.longPressFired;
                 const bool fromTouch = touchState.fromTouch;
+                if (!touchState.dragging || pulseTime - touchState.lastMoveTime > 0.1f ||
+                    !fromTouch || !layout.phone) scrollVelocity = 0.0f;
                 touchState = {};
                 if (!wasDragging && !wasLongPress) {
                     handleTapAtWorldPos(pos, false, fromTouch);
@@ -179,6 +236,7 @@ namespace kitfs::ui {
             }
             case TouchPhase::Cancel:
                 touchState = {};
+                scrollVelocity = 0.0f;
                 if (ctrl.hasContextPopup())
                     ctrl.closeContextMenu();
                 break;
@@ -279,6 +337,8 @@ namespace kitfs::ui {
         const kit2d::Viewport* viewport
     ) {
         if (scrollY != 0 && ctrl.focusPane() == FocusPane::FileList) {
+            scrollRemainder = 0.0f;
+            scrollVelocity = 0.0f;
             ctrl.handleCommand(scrollY > 0 ? NavCommand::Up : NavCommand::Down);
         }
 

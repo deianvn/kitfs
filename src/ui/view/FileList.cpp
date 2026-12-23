@@ -22,7 +22,7 @@ namespace kitfs::ui {
         kit2d::SpriteBatch& batch,
         const kit2d::Rect& area,
         const ComputedLayout& layout
-    ) const {
+    ) {
         const float x = static_cast<float>(area.x);
         const float y = static_cast<float>(area.y);
         const float w = static_cast<float>(area.width);
@@ -41,9 +41,13 @@ namespace kitfs::ui {
         const std::string listHeading = ctrl.isAtSourcesRoot()
             ? "STORAGE SOURCES (" + std::to_string(ctrl.rows().size()) + ")"
             : ctrl.currentMountLabel() + "  (" + std::to_string(ctrl.rows().size()) + " items)";
+        if (!layout.phone) {
+            atlas.drawRect(batch, x + 6, y + 4, 134, 30, uiTheme.actionIdle);
+            atlas.drawText(batch, "SETTINGS", x + 14, y + 11, fontScale(1.8f), uiTheme.accent, 122);
+        }
         atlas.drawText(
-            batch, listHeading, x + 14.0f, y + (uiTheme.textScale > 0 ? 6.0f : 13.0f), fontScale(layout.phone ? 1.8f : 2.0f),
-            uiTheme.textSecondary, w - (layout.phone ? 130.0f : 180.0f)
+            batch, listHeading, x + (layout.phone ? 14.f : 154.f), y + (uiTheme.textScale > 0 ? 6.0f : 13.0f), fontScale(layout.phone ? 1.8f : 2.0f),
+            uiTheme.textSecondary, w - (layout.phone ? 130.0f : 320.0f)
         );
 
         if (ctrl.isSelectMode()) {
@@ -73,16 +77,20 @@ namespace kitfs::ui {
         const float pulse = 0.5f + 0.5f * std::sin(pulseTime * 5.0f);
         const int start = ctrl.scrollOffset();
         const int visible = ctrl.visibleRowCount();
-        const int end = std::min(total, start + visible);
+        const float fraction = fractionalScroll();
+        const int end = std::min(total, start + visible + (fraction > 0.0f ? 1 : 0));
         const float scrollbarReserve = total > visible ? 14.0f : 4.0f;
 
-        for (int i = start; i < end; ++i) {
-            const float top = listTop + static_cast<float>(i - start) * rowH;
-            renderRow(batch, i, layout, top, w - scrollbarReserve, pulse);
+        {
+            const UiAtlas::VerticalClip clip(atlas, listTop, listTop + static_cast<float>(visible) * rowH);
+            for (int i = start; i < end; ++i) {
+                const float top = listTop + static_cast<float>(i - start) * rowH - fraction;
+                renderRow(batch, i, layout, top, w - scrollbarReserve, pulse);
+            }
+            if (ctrl.isInRecycleBin() && total == 1)
+                atlas.drawText(batch, "Recycle Bin is empty", x + 20, listTop + rowH + 12,
+                               fontScale(2), uiTheme.textMuted, w - 40);
         }
-        if (ctrl.isInRecycleBin() && total == 1)
-            atlas.drawText(batch, "Recycle Bin is empty", x + 20, listTop + rowH + 12,
-                           fontScale(2), uiTheme.textMuted, w - 40);
 
         // Scrollbar track & thumb when list scrolls
         if (total > visible) {
@@ -91,7 +99,8 @@ namespace kitfs::ui {
             const float trackH = static_cast<float>(visible) * rowH - 8.0f;
             atlas.drawRect(batch, trackX, trackY, 6.0f, trackH, uiTheme.headerBg);
             const float thumbH = std::max(28.0f, trackH * (static_cast<float>(visible) / static_cast<float>(total)));
-            const float ratio = static_cast<float>(start) / static_cast<float>(std::max(1, total - visible));
+            const float ratio = (static_cast<float>(start) + fraction / rowH) /
+                static_cast<float>(std::max(1, total - visible));
             const float thumbY = trackY + ratio * (trackH - thumbH);
             atlas.drawRect(batch, trackX, thumbY, 6.0f, thumbH, uiTheme.accent);
         }

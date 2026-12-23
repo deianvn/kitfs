@@ -12,6 +12,8 @@
 #include <string_view>
 #include <unordered_map>
 #include <memory>
+#include <optional>
+#include <utility>
 
 namespace kitfs::ui {
 
@@ -50,6 +52,18 @@ namespace kitfs::ui {
         // Must be called on the graphics thread while a kit2d Window/Graphics context is active.
         void build();
         bool isReady() const noexcept { return ready; }
+
+        class VerticalClip {
+        public:
+            VerticalClip(UiAtlas& atlas, float top, float bottom)
+                : atlas(atlas), previous(atlas.clipY) { atlas.clipY = {{top, bottom}}; }
+            ~VerticalClip() { atlas.clipY = previous; }
+            VerticalClip(const VerticalClip&) = delete;
+            VerticalClip& operator=(const VerticalClip&) = delete;
+        private:
+            UiAtlas& atlas;
+            std::optional<std::pair<float, float>> previous;
+        };
 
         void drawRect(
             kit2d::SpriteBatch& batch,
@@ -93,6 +107,7 @@ namespace kitfs::ui {
         static constexpr float lineHeight(float scale) noexcept { return 7.0f * scale; }
 
     private:
+        std::optional<std::pair<float, float>> clipY;
         kit2d::Texture atlasTexture;
         kit2d::TextureView solidPixel;
         std::array<kit2d::TextureView, 95> asciiGlyphViews {};

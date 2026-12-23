@@ -17,6 +17,32 @@
 
 namespace kitfs::ui {
 
+    namespace {
+        void drawClippedSprite(kit2d::SpriteBatch& batch, kit2d::TextureView texture,
+                               float x, float y, float width, float height, kit2d::Color color,
+                               const std::optional<std::pair<float, float>>& clip) {
+            if (clip) {
+                const float top = std::max(y, clip->first);
+                const float bottom = std::min(y + height, clip->second);
+                if (bottom <= top) return;
+                auto rect = texture.getTextureRect();
+                const int first = std::clamp(static_cast<int>((top - y) / height * rect.height), 0, rect.height - 1);
+                const int last = std::clamp(static_cast<int>(std::ceil((bottom - y) / height * rect.height)),
+                                            first + 1, rect.height);
+                rect.y += first;
+                rect.height = last - first;
+                texture.setTextureRect(rect);
+                y = top;
+                height = bottom - top;
+            }
+            kit2d::Sprite sprite {texture};
+            sprite.setPosition(x, y);
+            sprite.setSize(width, height);
+            sprite.setColor(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f);
+            batch.draw(sprite);
+        }
+    }
+
     struct UiAtlas::SmoothText {
 #if KITFS_UI_HAS_TTF
         struct Cached { kit2d::Texture texture; std::uint64_t used; };
@@ -35,7 +61,8 @@ namespace kitfs::ui {
             return static_cast<float>(font(scale).measureUtf8(text).x) / density;
         }
         void draw(kit2d::SpriteBatch& batch, std::string_view text, float x, float y,
-                  float scale, kit2d::Color color, float maxWidth) {
+                  float scale, kit2d::Color color, float maxWidth,
+                  const std::optional<std::pair<float, float>>& clip) {
             auto& face = font(scale);
             std::string display(text);
             if (maxWidth > 0 && width(display, scale) > maxWidth) {
@@ -64,12 +91,9 @@ namespace kitfs::ui {
                 entry = cache.emplace(key, Cached { std::move(texture), ++clock }).first;
             }
             entry->second.used = ++clock;
-            kit2d::Sprite sprite { kit2d::TextureView(entry->second.texture) };
-            sprite.setPosition(x, y - 3.0f * scale);
             const auto size = entry->second.texture.getSize();
-            sprite.setSize(static_cast<float>(size.x) / density, static_cast<float>(size.y) / density);
-            sprite.setColor(color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f);
-            batch.draw(sprite);
+            drawClippedSprite(batch, kit2d::TextureView(entry->second.texture), x, y - 3.0f * scale,
+                              static_cast<float>(size.x) / density, static_cast<float>(size.y) / density, color, clip);
         }
 #endif
     };
@@ -103,19 +127,6 @@ namespace kitfs::ui {
         return false;
 #endif
     }
-
-    namespace {
-
-        void setSpriteTint(kit2d::Sprite& sprite, kit2d::Color color) {
-            sprite.setColor(
-                static_cast<float>(color.r) / 255.0f,
-                static_cast<float>(color.g) / 255.0f,
-                static_cast<float>(color.b) / 255.0f,
-                static_cast<float>(color.a) / 255.0f
-            );
-        }
-
-    } // namespace
 
     void UiAtlas::build() {
 #if KITFS_UI_HAS_TTF
@@ -201,11 +212,7 @@ namespace kitfs::ui {
     ) const {
         if (!ready || width <= 0.0f || height <= 0.0f)
             return;
-        kit2d::Sprite sprite { solidPixel };
-        sprite.setPosition(x, y);
-        sprite.setSize(width, height);
-        setSpriteTint(sprite, color);
-        batch.draw(sprite);
+        drawClippedSprite(batch, solidPixel, x, y, width, height, color, clipY);
     }
 
     void UiAtlas::drawBorder(
@@ -241,11 +248,7 @@ namespace kitfs::ui {
         const auto idx = static_cast<std::size_t>(icon);
         if (idx >= iconViews.size())
             return;
-        kit2d::Sprite sprite { iconViews[idx] };
-        sprite.setPosition(x, y);
-        sprite.setSize(size, size);
-        setSpriteTint(sprite, color);
-        batch.draw(sprite);
+        drawClippedSprite(batch, iconViews[idx], x, y, size, size, color, clipY);
     }
 
     float UiAtlas::measureTextWidth(std::string_view text, float scale) const {
@@ -271,7 +274,7 @@ namespace kitfs::ui {
         if (!ready || text.empty() || scale <= 0.0f)
             return;
 #if KITFS_UI_HAS_TTF
-        if (smooth) { smooth->draw(batch, text, x, y, scale, color, maxWidth); return; }
+        if (smooth) { smooth->draw(batch, text, x, y, scale, color, maxWidth, clipY); return; }
 #endif
 
         const float advance = 6.0f * scale;
@@ -313,11 +316,7 @@ namespace kitfs::ui {
                 }
             }
 
-            kit2d::Sprite sprite { *view };
-            sprite.setPosition(cursorX, y);
-            sprite.setSize(5.0f * scale, 7.0f * scale);
-            setSpriteTint(sprite, color);
-            batch.draw(sprite);
+            drawClippedSprite(batch, *view, cursorX, y, 5.0f * scale, 7.0f * scale, color, clipY);
             cursorX += advance;
         }
     }

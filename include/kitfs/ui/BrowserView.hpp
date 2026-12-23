@@ -54,7 +54,7 @@ namespace kitfs::ui {
         // Use this overload instead of the snapshot when the browser owns a manual frame.
         void update(const kit2d::EventFrame& frame, float deltaTime, const kit2d::Viewport* viewport = nullptr);
 
-        // Advance animations, long-press hold timer, and toast timers for custom host event loops.
+        // Advance animations, scroll momentum, long-press and toast timers for custom host event loops.
         void tick(float deltaTime);
 
         // Forward Kit2D events in arrival order. Omit the viewport for logical UI coordinates.
@@ -106,13 +106,19 @@ namespace kitfs::ui {
             kit2d::Vec2 startPos { 0.0f, 0.0f };
             kit2d::Vec2 lastPos { 0.0f, 0.0f };
             float holdTimer { 0.0f };
+            float lastMoveTime { 0.0f };
             float dragAccumY { 0.0f };
+            bool interruptedScroll { false };
             bool dragging { false };
             bool longPressFired { false };
             int pressedRowIndex { -1 };
         };
 
         struct ComputedLayout;
+
+        void syncScroll();
+        void scrollByPixels(float pixels, float rowHeight);
+        float fractionalScroll() const noexcept { return isPhoneLayout() ? scrollRemainder : 0.0f; }
 
         float fontScale(float preferred) const noexcept { return uiTheme.textScale > 0.0f ? uiTheme.textScale : preferred; }
         ComputedLayout computeLayout(const kit2d::Rect& bounds) const;
@@ -126,7 +132,7 @@ namespace kitfs::ui {
         void processPointer(const kit2d::Input& input, const kit2d::Viewport* viewport);
 
         void renderHeader(kit2d::SpriteBatch& batch, const kit2d::Rect& area, const ComputedLayout& layout) const;
-        void renderFileList(kit2d::SpriteBatch& batch, const kit2d::Rect& area, const ComputedLayout& layout) const;
+        void renderFileList(kit2d::SpriteBatch& batch, const kit2d::Rect& area, const ComputedLayout& layout);
         void renderRow(kit2d::SpriteBatch& batch, int index, const ComputedLayout& layout,
                        float top, float width, float pulse) const;
         std::pair<Icon, kit2d::Color> rowIcon(const BrowserRow& row) const;
@@ -136,6 +142,7 @@ namespace kitfs::ui {
         void renderActionPreview(kit2d::SpriteBatch& batch, const kit2d::Rect& area, float infoY) const;
         void renderActionsRail(kit2d::SpriteBatch& batch, const kit2d::Rect& area) const;
         void renderPhoneActionBar(kit2d::SpriteBatch& batch, const kit2d::Rect& area) const;
+        void renderSettings(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds, const ComputedLayout& layout) const;
         void renderFooter(kit2d::SpriteBatch& batch, const kit2d::Rect& area, const ComputedLayout& layout) const;
         void renderContextMenu(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
         void renderConflictModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
@@ -156,6 +163,14 @@ namespace kitfs::ui {
         bool seenTouchInput { false };
         float longPressSeconds { 0.45f };
         TouchGestureState touchState {};
+        float scrollRemainder { 0.0f };
+        float scrollVelocity { 0.0f };
+        int expectedScroll { 0 };
+        int expectedFocus { 0 };
+        std::size_t expectedRows { 0 };
+        Uri scrollDirectory;
+        bool scrollAtSources { true };
+        bool scrollAtRecycleBin { false };
 
         kit2d::Rect lastBounds { 0, 0, 1280, 720 };
         float pulseTime { 0.0f };

@@ -32,9 +32,20 @@ namespace kitfs::ui {
         const std::size_t titleLen = kit2d::countUtf8Codepoints(title);
         const float titleScale = layout.phone ? 2.2f : ((titleLen <= 10) ? 3.0f : 2.2f);
         const float titleY = (titleScale > 2.5f) ? (y + 14.0f) : (y + 17.0f);
-        const float rightReserve = layout.phone ? 120.0f : 420.0f;
+        const float rightReserve = layout.phone ? 76.0f : 420.0f;
         const float maxTitleW = std::max(90.0f, (x + w - pad - rightReserve) - titleStartX);
         atlas.drawText(batch, title, titleStartX, titleY, fontScale(titleScale), uiTheme.accent, maxTitleW);
+
+        if (layout.phone) {
+            const float sx = x + w - pad - 44;
+            atlas.drawRect(batch, sx, y + 10, 44, 44, uiTheme.actionIdle);
+            // Three sliders form a compact, font-independent settings icon.
+            for (int i = 0; i < 3; ++i) {
+                const float sy = y + 21 + i * 10;
+                atlas.drawRect(batch, sx + 10, sy, 24, 2, uiTheme.accent);
+                atlas.drawRect(batch, sx + (i == 1 ? 25 : 15), sy - 3, 4, 8, uiTheme.accent);
+            }
+        }
 
         // Protocol & Location Badge
         const Protocol proto = ctrl.isAtSourcesRoot() ? Protocol::Unknown : ctrl.currentDirectory().protocol();
@@ -44,7 +55,7 @@ namespace kitfs::ui {
         const float measuredTitleW = std::min(maxTitleW, atlas.measureTextWidth(title, fontScale(titleScale)));
         const float badgeX = titleStartX + measuredTitleW + 14.0f;
         const float badgeW = atlas.measureTextWidth(badgeText, fontScale(1.8f)) + 18.0f;
-        if (badgeX + badgeW < x + w - pad) {
+        if (badgeX + badgeW < x + w - pad - (layout.phone ? 56 : 0)) {
             atlas.drawRect(batch, badgeX, y + 13.0f, badgeW, std::max(24.0f, 7.0f * fontScale(1.8f) + 10.0f), badgeCol);
             atlas.drawText(batch, badgeText, badgeX + 9.0f, y + 19.0f, fontScale(1.8f), uiTheme.background);
         }
@@ -83,6 +94,22 @@ namespace kitfs::ui {
         }
     }
 
+    void BrowserView::renderSettings(kit2d::SpriteBatch& batch, const kit2d::Rect& area, const ComputedLayout& layout) const {
+        const auto panel = settingsBounds(area, layout.phone);
+        atlas.drawRect(batch, panel.x, panel.y, panel.width, panel.height, uiTheme.headerBg);
+        atlas.drawBorder(batch, panel.x, panel.y, panel.width, panel.height, 2, uiTheme.accent);
+        atlas.drawText(batch, "SETTINGS", panel.x + 18, panel.y + 16, fontScale(2.4f), uiTheme.accent);
+        const float rowH = std::min(88.f, (panel.height - 98) / BrowserController::settingCount);
+        for (int i = 0; i < BrowserController::settingCount; ++i) {
+            const float y = panel.y + 60 + i * rowH;
+            atlas.drawRect(batch, panel.x + 12, y, panel.width - 24, rowH - 6,
+                           ctrl.focusedSetting() == i ? uiTheme.actionFocused : uiTheme.actionIdle);
+            atlas.drawText(batch, ctrl.settingLabel(i), panel.x + 24, y + 8, fontScale(2), uiTheme.textPrimary, panel.width - 48);
+            atlas.drawText(batch, ctrl.settingValue(i), panel.x + 24, y + 34, fontScale(1.8f), uiTheme.accent, panel.width - 48);
+        }
+        atlas.drawText(batch, "RIGHT / BACK: CLOSE", panel.x + 18, panel.y + panel.height - 28, fontScale(1.5f), uiTheme.textSecondary, panel.width - 36);
+    }
+
     void BrowserView::renderFooter(
         kit2d::SpriteBatch& batch,
         const kit2d::Rect& area,
@@ -111,20 +138,22 @@ namespace kitfs::ui {
             return;
         }
 
-        const char* legend = layout.phone
+        const char* legend = ctrl.focusPane() == FocusPane::SettingsRail
+            ? "UP/DOWN Select   |   OK Change   |   RIGHT / BACK Close"
+            : layout.phone
             ? (ctrl.isSelectMode()
                 ? "Tap items to select  |  Tap ACTIONS below"
                 : "Tap to open  |  Hold item for Actions  |  Drag to scroll")
             : (ctrl.focusPane() == FocusPane::ActionsRail)
                 ? "UP/DOWN/RIGHT Step Actions   |   OK Execute   |   LEFT Return to Files"
                 : ctrl.isAtSourcesRoot()
-                    ? "UP/DOWN Move   |   OK Open Source / Add Source   |   BACK Close"
+                    ? "LEFT Settings   |   UP/DOWN Move   |   OK Open Source / Add Source   |   BACK Close"
                     : ctrl.isSelectMode()
                         ? "UP/DOWN Move   |   OK Toggle Select   |   RIGHT Actions   |   BACK Exit Select"
                         : (ctrl.mode() == BrowserMode::SelectDirectory)
                             ? "UP/DOWN Move   |   OK Set Folder / Enter Dir   |   RIGHT Actions   |   BACK Up"
-                            : "UP/DOWN Move   |   OK Open   |   RIGHT Actions   |   BACK Up";
-        if (desktopMouseMode && ctrl.focusPane() != FocusPane::ActionsRail) {
+                            : "LEFT Settings   |   UP/DOWN Move   |   OK Open   |   RIGHT Actions   |   BACK Up";
+        if (desktopMouseMode && ctrl.focusPane() != FocusPane::ActionsRail && ctrl.focusPane() != FocusPane::SettingsRail) {
             if (layout.phone) {
                 legend = ctrl.isSelectMode()
                     ? "Click to select | Right-click for actions"

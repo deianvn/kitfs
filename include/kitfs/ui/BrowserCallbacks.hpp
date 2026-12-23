@@ -35,6 +35,9 @@ namespace kitfs::ui {
         // text to the system clipboard.
         std::function<bool(const std::string&)> onCopyPathToClipboard;
 
+        // Optional persistence hook: show hidden files and global filename encoding.
+        std::function<void(bool, TextEncoding)> onSettingsChanged;
+
         // Optional notification whenever the active directory changes.
         std::function<void(const Uri&)> onDirectoryChanged;
 

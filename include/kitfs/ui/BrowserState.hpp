@@ -18,6 +18,7 @@ namespace kitfs::ui {
     enum class FocusPane {
         FileList,
         ActionsRail,
+        SettingsRail,
         ContextMenu,
         ConflictModal,
         CredentialsModal,

@@ -5,6 +5,27 @@ namespace kitfs::ui {
 
     void BrowserView::handleTapAtWorldPos(kit2d::Vec2 pos, bool isRightClick, bool fromTouch) {
         const bool openOskOnFieldTap = fromTouch || isPhoneLayout();
+        if (ctrl.focusPane() == FocusPane::SettingsRail) {
+            const auto panel = settingsBounds(lastBounds, isPhoneLayout());
+            if (!panel.contains(pos)) { ctrl.closeSettings(); return; }
+            const float rowH = std::min(88.f, (panel.height - 98) / BrowserController::settingCount);
+            if (!isRightClick) for (int i = 0; i < BrowserController::settingCount; ++i) {
+                if (pointInRect(pos.x, pos.y, panel.x + 12, panel.y + 60 + i * rowH, panel.width - 24, rowH - 6)) {
+                    ctrl.activateSetting(i);
+                    return;
+                }
+            }
+            if (pos.y >= panel.y + panel.height - 36) ctrl.closeSettings();
+            return;
+        }
+        if (!isRightClick && (ctrl.focusPane() == FocusPane::FileList || ctrl.focusPane() == FocusPane::ActionsRail)) {
+            const auto layout = computeLayout(lastBounds);
+            const bool settingsHit = layout.phone
+                ? pointInRect(pos.x, pos.y, lastBounds.x + lastBounds.width - layout.pad - 44, lastBounds.y + 10, 44, 44)
+                : pointInRect(pos.x, pos.y, layout.listX + 6, layout.contentY + 4, 134, 30);
+            if (settingsHit) { ctrl.openSettings(); return; }
+        }
+
 
         if (ctrl.focusPane() == FocusPane::DeleteConfirmation) {
             const DeleteConfirmationLayout layout(lastBounds);

@@ -1,5 +1,6 @@
 #include "BrowserTestSupport.hpp"
 #include "../src/ui/view/Layout.hpp"
+#include <cmath>
 
 #if KITFS_TEST_EXTERNAL_BACKEND
 
@@ -9,6 +10,7 @@ namespace {
         int totalVertices { 0 };
         int presents { 0 };
         int frame { 0 };
+        std::vector<std::array<kit2d::Vertex, 4>> quads;
     } gMockState;
 
     class HeadlessRenderer final : public kit2d::platform::RenderDevice {
@@ -34,7 +36,7 @@ namespace {
         ) override {}
         void drawGeometry(
             const kit2d::platform::TextureResource&,
-            const kit2d::Vertex*,
+            const kit2d::Vertex* vertices,
             int vertexCount,
             const int*,
             int indexCount,
@@ -43,6 +45,8 @@ namespace {
             if (vertexCount > 0 && indexCount > 0) {
                 ++gMockState.drawGeometryCalls;
                 gMockState.totalVertices += vertexCount;
+                for (int i = 0; i + 3 < vertexCount; i += 4)
+                    gMockState.quads.push_back({vertices[i], vertices[i + 1], vertices[i + 2], vertices[i + 3]});
             }
         }
         void drawPoint(int, int) override {}
@@ -204,6 +208,128 @@ KITFS_TEST(DesktopMousePopupTargetsScrolledRowsAndFitsNearEdges) {
     CHECK_EQ(ctrl.contextMenu()->selectedIndex, static_cast<int>(ctrl.contextMenu()->items.size()) - 1);
     ctrl.handleCommand(NavCommand::Back);
     CHECK(!ctrl.contextMenu() && ctrl.currentDirectory() == root.uri());
+}
+
+KITFS_TEST(PhoneScrollMovesPixelsClipsRowsAndTargetsThePartiallyVisibleRow) {
+    TempDir tmp;
+    FileSystem fs;
+    const auto root = fs.localResource(tmp.root);
+    for (int i = 0; i < 40; ++i)
+        CHECK(root.child("item_" + std::to_string(i) + ".txt").writeText("X").ok());
+    gMockState = {};
+    kit2d::Kit kit {kit2d::Flags::INIT_VIDEO};
+    kit2d::Window window {"Smooth scroll test", 0, 0, 480, 860, 0};
+    kit2d::Graphics graphics;
+    kit2d::SpriteBatch batch {2048};
+    BrowserConfig config;
+    config.asyncOperations = false;
+    config.autoDiscovery = false;
+    config.layout = LayoutMode::Phone;
+    std::string opened;
+    config.callbacks.onOpenFile = [&](Resource file) { opened = file.displayName(); };
+    BrowserView view(fs, config);
+    view.prepare();
+    CHECK(view.controller().openUri(root.uri()));
+    const auto renderOffset = [&]() {
+        gMockState.quads.clear();
+        batch.begin(graphics);
+        view.render(batch, {0, 0, 480, 860});
+        batch.end();
+        std::optional<float> secondRowTop;
+        const float bottom = 132.0f + view.controller().visibleRowCount() * 56.0f;
+        for (const auto& quad : gMockState.quads) {
+            if (quad[0].x != 18.0f || quad[1].x - quad[0].x < 400.0f ||
+                quad[3].y - quad[0].y <= 4.0f) continue;
+            CHECK(quad[0].y >= 132.0f);
+            CHECK(quad[3].y <= bottom);
+            if (quad[0].y > 134.0f && quad[0].y <= 190.0f) secondRowTop = quad[0].y;
+        }
+        CHECK(secondRowTop.has_value());
+        return view.controller().scrollOffset() * 56.0f + 190.0f - *secondRowTop;
+    };
+    CHECK(std::abs(renderOffset()) < 0.01f);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 500});
+    view.tick(0.016f);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Move, 200, 480});
+    CHECK_EQ(view.controller().scrollOffset(), 0);
+    CHECK(std::abs(renderOffset() - 20.0f) < 0.01f);
+    view.tick(0.2f);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 480});
+    view.tick(0.1f);
+    CHECK(std::abs(renderOffset() - 20.0f) < 0.01f);
+    CHECK(opened.empty());
+
+    const auto expectedFile = view.controller().rows()[1].label;
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 172});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 172});
+    CHECK_EQ(opened, expectedFile);
+    opened.clear();
+    CHECK(std::abs(renderOffset()) < 0.01f);
+    view.controller().focusFileRow(0);
+    CHECK(std::abs(renderOffset()) < 0.01f);
+
+    const auto fling = [&]() {
+        view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 500});
+        view.tick(0.016f);
+        view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Move, 200, 460});
+        view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 460});
+    };
+    fling();
+    const float released = renderOffset();
+    view.tick(0.05f);
+    const float firstStep = renderOffset() - released;
+    view.tick(0.05f);
+    const float secondStep = renderOffset() - released - firstStep;
+    CHECK(firstStep > 0.0f && secondStep > 0.0f && secondStep < firstStep);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 400});
+    const float stopped = renderOffset();
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 400});
+    view.tick(0.1f);
+    CHECK(std::abs(renderOffset() - stopped) < 0.01f);
+    CHECK(opened.empty());
+
+    fling();
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Cancel});
+    const float canceled = renderOffset();
+    view.tick(0.1f);
+    CHECK(std::abs(renderOffset() - canceled) < 0.01f);
+
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 500});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Move, 200, -100000});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, -100000});
+    const float maximum = static_cast<float>(view.controller().rows().size() -
+        view.controller().visibleRowCount()) * 56.0f;
+    CHECK(std::abs(renderOffset() - maximum) < 0.01f);
+    view.tick(1.0f);
+    CHECK(std::abs(renderOffset() - maximum) < 0.01f);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 500});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Move, 200, 100000});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 100000});
+    CHECK(std::abs(renderOffset()) < 0.01f);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 200, 100});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Move, 200, 20});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 200, 20});
+    CHECK(std::abs(renderOffset()) < 0.01f);
+
+    const auto travel = [&](int steps) {
+        fling();
+        const float initial = renderOffset();
+        for (int i = 0; i < steps; ++i) view.tick(0.2f / steps);
+        const float distance = renderOffset() - initial;
+        view.controller().focusFileRow(0);
+        CHECK(std::abs(renderOffset()) < 0.01f);
+        return distance;
+    };
+    const float lowRateTravel = travel(6);
+    const float highRateTravel = travel(24);
+    CHECK(std::abs(lowRateTravel - highRateTravel) < 0.01f);
+
+    fling();
+    CHECK(root.child("empty").mkdir().ok());
+    CHECK(view.controller().openUri(root.child("empty").uri()));
+    view.tick(0.1f);
+    CHECK_EQ(view.controller().scrollOffset(), 0);
+    CHECK(opened.empty());
 }
 
 KITFS_TEST(DeleteConfirmationConsumesOutsideClicksAndUsesTheSameButtonsForTouchAndMouse) {
@@ -437,6 +563,48 @@ KITFS_TEST(PhoneTapNavigateDragScrollAndLongPressActionsMenu) {
     view.handleInput(kit2d::TouchEvent { kit2d::TouchPhase::Up, 360.0f, 787.0f });
     CHECK(!view.controller().isSelectMode());
     CHECK_EQ(view.controller().selectedCount(), static_cast<std::size_t>(0));
+}
+
+KITFS_TEST(SettingsSidebarUsesMouseOnTvAndTopRightTouchIconOnPhones) {
+    FileSystem fs;
+    gMockState = {};
+    kit2d::Kit kit {kit2d::Flags::INIT_VIDEO};
+    kit2d::Window window {"Settings", 0, 0, 1280, 720, 0};
+    kit2d::Graphics graphics;
+    kit2d::SpriteBatch batch {2048};
+    BrowserConfig config;
+    config.layout = LayoutMode::Tv;
+    config.autoDiscovery = false;
+    config.asyncOperations = false;
+    BrowserView view(fs, config);
+    view.prepare();
+    auto render = [&](kit2d::Rect bounds) {
+        batch.begin(graphics); view.render(batch, bounds); batch.end();
+    };
+    render({0, 0, 1280, 720});
+    view.handleInput(kit2d::PointerEvent {60, 110, true, false, 0});
+    CHECK(view.controller().focusPane() == FocusPane::SettingsRail);
+    render({0, 0, 1280, 720});
+    view.handleInput(kit2d::PointerEvent {60, 180, true, false, 0});
+    CHECK(view.controller().showHiddenFiles());
+    view.controller().handleCommand(NavCommand::Right);
+    view.setLayoutMode(LayoutMode::Phone);
+    render({0, 0, 480, 900});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 446, 32});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 446, 32});
+    CHECK(view.controller().focusPane() == FocusPane::SettingsRail);
+    render({0, 0, 480, 900});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 100, 150});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 100, 150});
+    CHECK(!view.controller().showHiddenFiles());
+    const auto encoding = fs.fallbackFilenameEncoding();
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 100, 240});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 100, 240});
+    CHECK(fs.fallbackFilenameEncoding() != encoding);
+    CHECK(view.controller().focusPane() == FocusPane::SettingsRail);
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, 479, 880});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, 479, 880});
+    CHECK(view.controller().focusPane() == FocusPane::FileList);
 }
 
 #endif // KITFS_TEST_EXTERNAL_BACKEND

@@ -73,9 +73,10 @@ namespace kitfs::ui {
     int BrowserView::hitTestFileRow(const ComputedLayout& layout, float px, float py) const noexcept {
         if (!pointInRect(px, py, layout.listX, layout.listInnerY, layout.listW, layout.listInnerH))
             return -1;
-        const int relIdx = static_cast<int>((py - layout.listInnerY) / layout.rowH);
-        if (relIdx >= ctrl.visibleRowCount())
+        const float relativeY = py - layout.listInnerY;
+        if (relativeY >= static_cast<float>(ctrl.visibleRowCount()) * layout.rowH)
             return -1;
+        const int relIdx = static_cast<int>((relativeY + fractionalScroll()) / layout.rowH);
         const int rowIdx = ctrl.scrollOffset() + relIdx;
         if (rowIdx >= 0 && rowIdx < static_cast<int>(ctrl.rows().size()))
             return rowIdx;
@@ -132,6 +133,7 @@ namespace kitfs::ui {
         // Main content: Full-width File List (Phone / Sources) or File List + Actions Rail (TV)
         const int fitRows = std::max(1, static_cast<int>(layout.listInnerH / layout.rowH));
         ctrl.setVisibleRowCount(fitRows);
+        syncScroll();
 
         renderFileList(
             spriteBatch,
@@ -177,6 +179,8 @@ namespace kitfs::ui {
         );
 
         // Active overlay
+        if (ctrl.focusPane() == FocusPane::SettingsRail) renderSettings(spriteBatch, bounds, layout);
+
         if (ctrl.focusPane() == FocusPane::BusyModal && ctrl.busyDialog()) {
             renderBusyModal(spriteBatch, bounds);
         } else if (ctrl.focusPane() == FocusPane::ContextMenu && ctrl.contextMenu()) {

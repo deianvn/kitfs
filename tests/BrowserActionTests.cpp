@@ -204,10 +204,12 @@ KITFS_TEST(TvNavigationRightActionsMultiSelectAndPasteRules) {
     ctrl.handleCommand(NavCommand::Down);
     CHECK_EQ(ctrl.focusedRow()->label, std::string("alpha.txt"));
 
-    // Left stays safely in FileList (strict Up/Down file navigation)
+    // Left opens Settings without moving the selected file.
     ctrl.handleCommand(NavCommand::Left);
-    CHECK(ctrl.focusPane() == FocusPane::FileList);
+    CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
     CHECK_EQ(ctrl.focusedRowIndex(), 2);
+    ctrl.handleCommand(NavCommand::Right);
+    CHECK(ctrl.focusPane() == FocusPane::FileList);
 
     // Right ALWAYS enters Actions Rail (Copy -> Cut -> Paste -> Select)
     ctrl.handleCommand(NavCommand::Right);
