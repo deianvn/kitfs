@@ -48,7 +48,8 @@ namespace kitfs::ui {
 
     void BrowserView::renderCredentialsModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const {
         const auto& dlg = *ctrl.credentialsDialog();
-        const auto [mx, my, mw, mh] = credentialsBounds(bounds, dlg, uiTheme);
+        const CredentialsLayout layout(bounds, dlg, uiTheme);
+        const auto [mx, my, mw, mh] = layout.panel;
         const float labelW = credentialLabelWidth(uiTheme, mw);
         atlas.drawRect(batch, bounds.x, bounds.y, bounds.width, bounds.height, uiTheme.modalScrim);
         atlas.drawRect(batch, mx, my, mw, mh, uiTheme.modalBg);
@@ -80,10 +81,25 @@ namespace kitfs::ui {
         curY += 54.0f;
         drawField(curY, "Password", dlg.password, true, CredentialsDialogState::Field::Password);
         curY += 54.0f;
-        if (dlg.showDomain) {
-            drawField(curY, "Domain", dlg.domain, false, CredentialsDialogState::Field::Domain);
-            curY += 54.0f;
-        }
+        const float btnW = layout.connect.width;
+        const bool connectFocus = !dlg.oskOpen && dlg.focusedField == CredentialsDialogState::Field::Connect;
+        const bool cancelFocus = !dlg.oskOpen && dlg.focusedField == CredentialsDialogState::Field::Cancel;
+        atlas.drawRect(batch, layout.connect.x, layout.connect.y, btnW, 46,
+            connectFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
+        atlas.drawBorder(batch, layout.connect.x, layout.connect.y, btnW, 46, connectFocus ? 2 : 1,
+            connectFocus ? uiTheme.success : uiTheme.panelBorder);
+        atlas.drawText(batch, "CONNECT & RETRY", layout.connect.x + 20,
+            layout.connect.y + (uiTheme.textScale > 0 ? 9 : 15), fontScale(2),
+            connectFocus ? uiTheme.success : uiTheme.textPrimary);
+        atlas.drawRect(batch, layout.cancel.x, layout.cancel.y, btnW, 46,
+            cancelFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
+        atlas.drawBorder(batch, layout.cancel.x, layout.cancel.y, btnW, 46, cancelFocus ? 2 : 1,
+            cancelFocus ? uiTheme.danger : uiTheme.panelBorder);
+        atlas.drawText(batch, "CANCEL", layout.cancel.x + 20,
+            layout.cancel.y + (uiTheme.textScale > 0 ? 9 : 15), fontScale(2),
+            cancelFocus ? uiTheme.danger : uiTheme.textSecondary);
+
+        curY = layout.save.y;
         if (dlg.showSaveCredentials) {
             const bool focused = !dlg.oskOpen &&
                 dlg.focusedField == CredentialsDialogState::Field::SaveCredentials;
@@ -112,26 +128,19 @@ namespace kitfs::ui {
             curY += 46.0f;
         }
 
-        // Connect / Cancel buttons
-        const float btnW = (mw - 68.0f) * 0.5f;
-        const bool connectFocus = !dlg.oskOpen && dlg.focusedField == CredentialsDialogState::Field::Connect;
-        const bool cancelFocus = !dlg.oskOpen && dlg.focusedField == CredentialsDialogState::Field::Cancel;
+        if (dlg.showDomain) {
+            const auto [x, y, w, h] = layout.advanced;
+            const bool focused = !dlg.oskOpen && dlg.focusedField == CredentialsDialogState::Field::Advanced;
+            atlas.drawRect(batch, x, y, w, h, focused ? uiTheme.actionFocused : uiTheme.actionIdle);
+            atlas.drawBorder(batch, x, y, w, h, focused ? 2 : 1,
+                focused ? uiTheme.accent : uiTheme.panelBorder);
+            atlas.drawText(batch, dlg.advancedOpen ? "ADVANCED [-]" : "ADVANCED [+]",
+                x + 12, y + 10, fontScale(1.8f), uiTheme.textSecondary, w - 24);
+            if (dlg.advancedOpen)
+                drawField(layout.domain.y, "Domain", dlg.domain, false, CredentialsDialogState::Field::Domain);
+        }
 
-        atlas.drawRect(batch, mx + 24.0f, curY + 8.0f, btnW, 46.0f,
-            connectFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
-        atlas.drawBorder(batch, mx + 24.0f, curY + 8.0f, btnW, 46.0f, connectFocus ? 2.0f : 1.0f,
-            connectFocus ? uiTheme.success : uiTheme.panelBorder);
-        atlas.drawText(batch, "CONNECT & RETRY", mx + 44.0f, curY + (uiTheme.textScale > 0 ? 17.0f : 23.0f), fontScale(2.0f),
-            connectFocus ? uiTheme.success : uiTheme.textPrimary);
-
-        atlas.drawRect(batch, mx + 44.0f + btnW, curY + 8.0f, btnW, 46.0f,
-            cancelFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
-        atlas.drawBorder(batch, mx + 44.0f + btnW, curY + 8.0f, btnW, 46.0f, cancelFocus ? 2.0f : 1.0f,
-            cancelFocus ? uiTheme.danger : uiTheme.panelBorder);
-        atlas.drawText(batch, "CANCEL", mx + 64.0f + btnW, curY + (uiTheme.textScale > 0 ? 17.0f : 23.0f), fontScale(2.0f),
-            cancelFocus ? uiTheme.danger : uiTheme.textSecondary);
-
-        if (dlg.oskOpen) renderKeyboard(batch, mx, curY + 72.0f, mw);
+        if (dlg.oskOpen) renderKeyboard(batch, mx, layout.keyboardY, mw);
     }
 
     void BrowserView::renderKeyboard(kit2d::SpriteBatch& batch, float x, float y, float width) const {

@@ -100,6 +100,7 @@ namespace kitfs::ui {
         void focusCredentialField(CredentialsDialogState::Field field, bool openOsk = false);
         void tapCredentialsOskKey(int row, int col);
         void toggleSaveCredentials();
+        void toggleAdvancedCredentials();
         void confirmCredentialsModal();
         void cancelCredentialsModal();
 

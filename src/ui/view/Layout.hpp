@@ -63,7 +63,7 @@ namespace kitfs::ui {
     inline Bounds credentialsBounds(const kit2d::Rect& area, const CredentialsDialogState& dialog, const Theme& theme) {
         const float width = std::min(theme.textScale > 0 ? 1080.0f : 740.0f, area.width - 36.0f);
         float height = 292.0f;
-        if (dialog.showDomain) height += 54.0f;
+        if (dialog.showDomain) height += 46.0f + (dialog.advancedOpen ? 54.0f : 0.0f);
         if (dialog.showSaveCredentials) height += 46.0f;
         if (dialog.oskOpen) height += 220.0f;
         auto panel = centered(area, width, height);
@@ -74,6 +74,30 @@ namespace kitfs::ui {
     inline float credentialLabelWidth(const Theme& theme, float width) {
         return std::min(theme.textScale > 0 ? 260.0f : 146.0f, width * 0.30f);
     }
+
+    struct CredentialsLayout {
+        Bounds panel, username, password, connect, cancel, save, advanced, domain;
+        float keyboardY;
+
+        CredentialsLayout(const kit2d::Rect& area, const CredentialsDialogState& dialog, const Theme& theme)
+            : panel(credentialsBounds(area, dialog, theme)) {
+            const float labelW = credentialLabelWidth(theme, panel.width);
+            username = {panel.x + 24 + labelW, panel.y + 94, panel.width - 48 - labelW, 40};
+            password = username;
+            password.y += 54;
+            const float buttonW = (panel.width - 68) * 0.5f;
+            connect = {panel.x + 24, panel.y + 210, buttonW, 46};
+            cancel = {panel.x + 44 + buttonW, connect.y, buttonW, 46};
+            float y = panel.y + 264;
+            save = {panel.x + 24, y, panel.width - 48, 38};
+            if (dialog.showSaveCredentials) y += 46;
+            advanced = {panel.x + 24, y, panel.width - 48, 38};
+            if (dialog.showDomain) y += 46;
+            domain = {username.x, y, username.width, 40};
+            if (dialog.showDomain && dialog.advancedOpen) y += 54;
+            keyboardY = y + 8;
+        }
+    };
 
     struct KeyboardLayout {
         float left, top, width, keyHeight;

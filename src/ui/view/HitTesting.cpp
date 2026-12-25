@@ -85,48 +85,38 @@ namespace kitfs::ui {
 
     void BrowserView::handleCredentialsTap(kit2d::Vec2 pos, bool openOskOnFieldTap) {
         const auto& dlg = *ctrl.credentialsDialog();
-        const auto [mx, my, mw, mh] = credentialsBounds(lastBounds, dlg, uiTheme);
-        const float labelW = credentialLabelWidth(uiTheme, mw);
-        const float fieldX = mx + 24.0f + labelW;
-        const float fieldW = mw - 48.0f - labelW;
-
-        float curY = my + 94.0f;
-        if (pointInRect(pos.x, pos.y, fieldX, curY, fieldW, 40.0f)) {
+        const CredentialsLayout layout(lastBounds, dlg, uiTheme);
+        if (layout.username.contains(pos)) {
             ctrl.focusCredentialField(CredentialsDialogState::Field::Username, openOskOnFieldTap);
             return;
         }
-        curY += 54.0f;
-        if (pointInRect(pos.x, pos.y, fieldX, curY, fieldW, 40.0f)) {
+        if (layout.password.contains(pos)) {
             ctrl.focusCredentialField(CredentialsDialogState::Field::Password, openOskOnFieldTap);
             return;
         }
-        curY += 54.0f;
-        if (dlg.showDomain) {
-            if (pointInRect(pos.x, pos.y, fieldX, curY, fieldW, 40.0f)) {
-                ctrl.focusCredentialField(CredentialsDialogState::Field::Domain, openOskOnFieldTap);
-                return;
-            }
-            curY += 54.0f;
+        if (dlg.showDomain && dlg.advancedOpen && layout.domain.contains(pos)) {
+            ctrl.focusCredentialField(CredentialsDialogState::Field::Domain, openOskOnFieldTap);
+            return;
         }
-        if (dlg.showSaveCredentials) {
-            if (pointInRect(pos.x, pos.y, mx + 24.0f, curY, mw - 48.0f, 38.0f)) {
-                ctrl.toggleSaveCredentials();
-                return;
-            }
-            curY += 46.0f;
+        if (dlg.showSaveCredentials && layout.save.contains(pos)) {
+            ctrl.toggleSaveCredentials();
+            return;
         }
-        const float btnW = (mw - 68.0f) * 0.5f;
-        if (pointInRect(pos.x, pos.y, mx + 24.0f, curY + 8.0f, btnW, 46.0f)) {
+        if (dlg.showDomain && layout.advanced.contains(pos)) {
+            ctrl.toggleAdvancedCredentials();
+            return;
+        }
+        if (layout.connect.contains(pos)) {
             ctrl.confirmCredentialsModal();
             return;
         }
-        if (pointInRect(pos.x, pos.y, mx + 44.0f + btnW, curY + 8.0f, btnW, 46.0f)) {
+        if (layout.cancel.contains(pos)) {
             ctrl.cancelCredentialsModal();
             return;
         }
 
         if (dlg.oskOpen) {
-            const KeyboardLayout keyboard(mx, curY + 72.0f, mw, uiTheme, dlg);
+            const KeyboardLayout keyboard(layout.panel.x, layout.keyboardY, layout.panel.width, uiTheme, dlg);
             if (const auto key = keyboard.hitTest(pos))
                 ctrl.tapCredentialsOskKey(key->first, key->second);
         }

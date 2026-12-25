@@ -170,7 +170,8 @@ namespace kitfs::ui {
             Domain = 2,
             SaveCredentials = 3,
             Connect = 4,
-            Cancel = 5
+            Cancel = 5,
+            Advanced = 6
         };
 
         Uri targetUri;
@@ -180,6 +181,7 @@ namespace kitfs::ui {
         bool showDomain { false };
         bool showSaveCredentials { false };
         bool saveCredentials { true };
+        bool advancedOpen { false };
         std::string username;
         std::string password;
         std::string domain;

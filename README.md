@@ -328,6 +328,10 @@ and status information, rather than a row of individual settings controls.
 - **LAN Auto-Discovery**: `BrowserController::setAutoDiscoveryEnabled(true)` automatically discovers SMB, WebDAV/WebDAVS, and FTP/FTPS servers on Page 1 via mDNS/Bonjour and a fast parallel subnet probe with live incremental results.
 - **Encrypted Credential Vault**: Call `fs.credentials().enablePersistence(vaultPath)` to persist saved logins (`0600` permissions) for zero-prompt auto-reconnect across launches.
 - **Automatic Reconnect**: Every `list`, `stat`, `openRead`, `openWrite`, `mkdir`, `remove`, `rename`, `copy`, and `move` runs through `FileSystem`'s reconnect guard, transparently retrying transient drops and opening the Credentials Modal on `AuthRequired` errors.
+- **Sign-in form**: Username and Password are followed by Connect/Cancel, then
+  Save credentials (checked by default when persistence is enabled). SMB's
+  optional Domain field is under the collapsed Advanced button. Touch, mouse
+  and TV navigation use the same order; collapsing Advanced keeps entered values.
 
 ### Filename Encodings (Cyrillic, Greek & Legacy Servers)
 KitFS lets adopting apps supply their preferred fallback filename encoding (default `TextEncoding::Auto`), plus optional per-mount overrides (`MountConfig::filenameEncoding`):
@@ -344,6 +348,15 @@ KitFS lets adopting apps supply their preferred fallback filename encoding (defa
 | **WebDAV** | `webdav://`, `webdavs://`, `http://`, `https://` | `libcurl` + built-in namespace-aware DAV XML parser | Full `PROPFIND`, `GET`, `PUT`, `MKCOL`, `DELETE`, `MOVE`, `COPY`, Basic/Digest auth |
 | **FTP / FTPS** | `ftp://`, `ftps://` | `libcurl` | `MLSD` with automatic Unix/DOS `LIST` fallback, `RETR`, `STOR`, `MKD`, `RMD`, `DELE`, `RNFR`/`RNTO` |
 | **SMB / SMBS** | `smb://`, `smbs://` | `libsmb2` (when available) or `libcurl` fallback | Install `libsmb2` or configure with `-DKITFS_FETCH_LIBSMB2=ON` for full SMB2/SMB3 browsing, share enumeration, mkdir, delete & streaming; `libcurl` fallback supports authenticated file read/write |
+
+Android builds default `KITFS_FETCH_CURL=ON`: when no target libcurl is installed,
+KitFS builds pinned curl and Mbed TLS sources for the selected NDK ABI. Keep
+`KITFS_ENABLE_CURL=ON` in the consuming app to include WebDAV/WebDAVS and FTP/FTPS.
+The first configure needs network access. TLS certificate and hostname checking
+remain enabled, using Android's `/system/etc/security/cacerts` trust directory.
+Private/self-signed certificates must be in the system trust store; KitFS does not
+disable verification. Mbed TLS is Apache-2.0 OR GPL-2.0-or-later; curl uses the
+curl license. KitFS's install rules include their libraries and license notices.
 
 ---
 

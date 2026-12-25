@@ -162,12 +162,15 @@ namespace kitfs::ui {
         std::vector<CredentialsDialogState::Field> order;
         order.push_back(CredentialsDialogState::Field::Username);
         order.push_back(CredentialsDialogState::Field::Password);
-        if (credsModal->showDomain)
-            order.push_back(CredentialsDialogState::Field::Domain);
-        if (credsModal->showSaveCredentials)
-            order.push_back(CredentialsDialogState::Field::SaveCredentials);
         order.push_back(CredentialsDialogState::Field::Connect);
         order.push_back(CredentialsDialogState::Field::Cancel);
+        if (credsModal->showSaveCredentials)
+            order.push_back(CredentialsDialogState::Field::SaveCredentials);
+        if (credsModal->showDomain) {
+            order.push_back(CredentialsDialogState::Field::Advanced);
+            if (credsModal->advancedOpen)
+                order.push_back(CredentialsDialogState::Field::Domain);
+        }
 
         int curIdx = 0;
         for (int i = 0; i < static_cast<int>(order.size()); ++i) {
@@ -187,7 +190,9 @@ namespace kitfs::ui {
                 credsModal->focusedField = order[static_cast<std::size_t>(curIdx)];
                 break;
             case NavCommand::Right:
-                if (credsModal->focusedField == CredentialsDialogState::Field::SaveCredentials) {
+                if (credsModal->focusedField == CredentialsDialogState::Field::Advanced) {
+                    credsModal->advancedOpen = true;
+                } else if (credsModal->focusedField == CredentialsDialogState::Field::SaveCredentials) {
                     credsModal->saveCredentials = !credsModal->saveCredentials;
                 } else {
                     curIdx = (curIdx + 1) % static_cast<int>(order.size());
@@ -195,7 +200,9 @@ namespace kitfs::ui {
                 }
                 break;
             case NavCommand::Left:
-                if (credsModal->focusedField == CredentialsDialogState::Field::SaveCredentials) {
+                if (credsModal->focusedField == CredentialsDialogState::Field::Advanced) {
+                    credsModal->advancedOpen = false;
+                } else if (credsModal->focusedField == CredentialsDialogState::Field::SaveCredentials) {
                     credsModal->saveCredentials = !credsModal->saveCredentials;
                 } else {
                     cancelCredentialsModal();
@@ -211,6 +218,8 @@ namespace kitfs::ui {
                     submitCredentials();
                 } else if (credsModal->focusedField == CredentialsDialogState::Field::Cancel) {
                     cancelCredentialsModal();
+                } else if (credsModal->focusedField == CredentialsDialogState::Field::Advanced) {
+                    toggleAdvancedCredentials();
                 } else {
                     credsModal->oskOpen = true;
                     credsModal->oskRow = 1;
@@ -260,6 +269,14 @@ namespace kitfs::ui {
             return;
         credsModal->focusedField = CredentialsDialogState::Field::SaveCredentials;
         credsModal->saveCredentials = !credsModal->saveCredentials;
+    }
+
+    void BrowserController::toggleAdvancedCredentials() {
+        if (pane != FocusPane::CredentialsModal || !credsModal || !credsModal->showDomain)
+            return;
+        credsModal->focusedField = CredentialsDialogState::Field::Advanced;
+        credsModal->oskOpen = false;
+        credsModal->advancedOpen = !credsModal->advancedOpen;
     }
 
     void BrowserController::confirmCredentialsModal() {

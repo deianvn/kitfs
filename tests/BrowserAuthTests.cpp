@@ -1,4 +1,5 @@
 #include "BrowserTestSupport.hpp"
+#include "../src/ui/view/Layout.hpp"
 
 namespace {
     class ProtectedMockFtp final : public VfsBackend {
@@ -362,15 +363,19 @@ KITFS_TEST(AutoListLanServersAndSaveCredentialsModalAutoReconnect) {
         CHECK(ctrl.credentialsDialog()->showSaveCredentials);
         CHECK(ctrl.credentialsDialog()->saveCredentials);
 
-        // Type username "tv", Down -> password "42", Down -> SaveCredentials (keep ON), Down -> Connect!
+        // The primary action follows Password; saving remains enabled below the buttons.
         ctrl.handleTextInput('t');
         ctrl.handleTextInput('v');
         ctrl.handleCommand(NavCommand::Down); // Password
         ctrl.handleTextInput('4');
         ctrl.handleTextInput('2');
+        ctrl.handleCommand(NavCommand::Down); // Connect
+        CHECK(ctrl.credentialsDialog()->focusedField == CredentialsDialogState::Field::Connect);
+        ctrl.handleCommand(NavCommand::Down); // Cancel
         ctrl.handleCommand(NavCommand::Down); // SaveCredentials
         CHECK(ctrl.credentialsDialog()->focusedField == CredentialsDialogState::Field::SaveCredentials);
-        ctrl.handleCommand(NavCommand::Down); // Connect
+        ctrl.handleCommand(NavCommand::Up); // Cancel
+        ctrl.handleCommand(NavCommand::Up); // Connect
         ctrl.handleCommand(NavCommand::Confirm);
 
         CHECK(ctrl.focusPane() == FocusPane::FileList);
@@ -400,6 +405,7 @@ KITFS_TEST(AutoListLanServersAndSaveCredentialsModalAutoReconnect) {
                 break;
             }
         }
+
         CHECK(discIdx >= 0);
         CHECK(ctrl2.rows()[static_cast<std::size_t>(discIdx)].hasSavedCredentials);
 
@@ -409,3 +415,105 @@ KITFS_TEST(AutoListLanServersAndSaveCredentialsModalAutoReconnect) {
         CHECK_EQ(ctrl2.currentDirectory().toString(false), std::string("ftp://192.168.1.90/"));
     }
 }
+
+KITFS_TEST(CredentialsAdvancedOptionsStayCollapsedAndPreserveDomainOnRetry) {
+    TempDir tmp;
+    FileSystem fs;
+    fs.registerBackend("smb", std::make_shared<ProtectedMockFtp>());
+    CHECK(fs.credentials().enablePersistence(tmp.root / "vault").ok());
+    BrowserController ctrl(fs);
+    ctrl.setAutoDiscoveryEnabled(false);
+    const auto uri = Uri::parse("smb://nas.tv/share").value();
+    CHECK(!ctrl.openUri(uri));
+    CHECK(!ctrl.credentialsDialog()->advancedOpen);
+    CHECK(ctrl.credentialsDialog()->saveCredentials);
+    ctrl.handleTextInput('t');
+    ctrl.handleTextInput('v');
+    ctrl.handleCommand(NavCommand::Down);
+    ctrl.handleTextInput('4');
+    ctrl.handleTextInput('2');
+    using Field = CredentialsDialogState::Field;
+    for (auto field : {Field::Connect, Field::Cancel, Field::SaveCredentials, Field::Advanced}) {
+        ctrl.handleCommand(NavCommand::Down);
+        CHECK(ctrl.credentialsDialog()->focusedField == field);
+    }
+    CHECK(!ctrl.wantsTextInput());
+    ctrl.handleCommand(NavCommand::Confirm);
+    CHECK(ctrl.credentialsDialog()->advancedOpen);
+    CHECK(!ctrl.credentialsDialog()->oskOpen);
+    ctrl.handleCommand(NavCommand::Down);
+    CHECK(ctrl.credentialsDialog()->focusedField == Field::Domain);
+    ctrl.handleTextInput('W');
+    ctrl.handleCommand(NavCommand::Up);
+    ctrl.handleCommand(NavCommand::Left);
+    CHECK(!ctrl.credentialsDialog()->advancedOpen);
+    ctrl.handleCommand(NavCommand::Down);
+    CHECK(ctrl.credentialsDialog()->focusedField == Field::Username);
+    ctrl.confirmCredentialsModal();
+    CHECK(!ctrl.credentialsDialog());
+    CHECK_EQ(fs.credentials().findForUri(uri)->domain, std::string("W"));
+    CHECK(fs.credentials().hasSavedCredentialsForUri(uri));
+}
+
+#if KITFS_TEST_EXTERNAL_BACKEND
+KITFS_TEST(CredentialsPointerControlsFollowPrimaryButtonsAndAdvancedOptions) {
+    TempDir tmp;
+    FileSystem fs;
+    fs.registerBackend("smb", std::make_shared<ProtectedMockFtp>());
+    CHECK(fs.credentials().enablePersistence(tmp.root / "vault").ok());
+    kit2d::Kit kit {kit2d::Flags::INIT_VIDEO};
+    kit2d::Window window {"Credentials test", 0, 0, 1280, 720, 0};
+    kit2d::Graphics graphics;
+    kit2d::SpriteBatch batch {2048};
+    BrowserConfig config;
+    config.asyncOperations = false;
+    config.autoDiscovery = false;
+    config.layout = LayoutMode::Tv;
+    BrowserView view(fs, config);
+    view.prepare();
+    auto& ctrl = view.controller();
+    CHECK(!ctrl.openPath("smb://nas.tv/share"));
+    const kit2d::Rect area {0, 0, 1280, 720};
+    const auto render = [&] {
+        batch.begin(graphics);
+        view.render(batch, area);
+        batch.end();
+    };
+    const auto click = [&](const Bounds& box) {
+        view.handleInput(kit2d::PointerEvent {box.x + 4, box.y + 4, true, false, 0});
+    };
+    render();
+    CredentialsLayout layout(area, *ctrl.credentialsDialog(), config.theme);
+    CHECK(layout.save.y > layout.connect.y + layout.connect.height);
+    CHECK(layout.advanced.y > layout.save.y + layout.save.height);
+    click(layout.save);
+    CHECK(!ctrl.credentialsDialog()->saveCredentials);
+    click(layout.advanced);
+    CHECK(ctrl.credentialsDialog()->advancedOpen);
+    render();
+    layout = CredentialsLayout(area, *ctrl.credentialsDialog(), config.theme);
+    click(layout.domain);
+    CHECK(ctrl.credentialsDialog()->focusedField == CredentialsDialogState::Field::Domain);
+    CHECK(!ctrl.credentialsDialog()->oskOpen);
+    ctrl.handleTextInput('D');
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Down, layout.domain.x + 4, layout.domain.y + 4});
+    view.handleInput(kit2d::TouchEvent {kit2d::TouchPhase::Up, layout.domain.x + 4, layout.domain.y + 4});
+    CHECK(ctrl.credentialsDialog()->oskOpen);
+    render();
+    layout = CredentialsLayout(area, *ctrl.credentialsDialog(), config.theme);
+    const KeyboardLayout keyboard(layout.panel.x, layout.keyboardY, layout.panel.width, config.theme,
+                                  *ctrl.credentialsDialog());
+    CHECK(keyboard.key(keyboard.commandRow(), 3).y + keyboard.key(keyboard.commandRow(), 3).height <= 720);
+    click(keyboard.key(keyboard.commandRow(), 3));
+    CHECK(!ctrl.credentialsDialog()->oskOpen);
+    render();
+    layout = CredentialsLayout(area, *ctrl.credentialsDialog(), config.theme);
+    click(layout.advanced);
+    CHECK(!ctrl.credentialsDialog()->advancedOpen);
+    CHECK_EQ(ctrl.credentialsDialog()->domain, std::string("D"));
+    render();
+    layout = CredentialsLayout(area, *ctrl.credentialsDialog(), config.theme);
+    click(layout.cancel);
+    CHECK(!ctrl.credentialsDialog());
+}
+#endif
