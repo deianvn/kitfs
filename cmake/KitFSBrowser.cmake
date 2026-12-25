@@ -7,12 +7,12 @@ if(NOT KITFS_KIT2D_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d/C
 endif()
 
 if(NOT KITFS_KIT2D_SOURCE_DIR)
-    find_package(Kit2D 0.7.1 CONFIG REQUIRED)
+    find_package(Kit2D 0.8 CONFIG REQUIRED)
     return()
 endif()
 
 if(NOT EXISTS "${KITFS_KIT2D_SOURCE_DIR}/include/kit2d/core/Events.hpp")
-    message(FATAL_ERROR "Use Kit2D >= 0.7.1: set KITFS_KIT2D_SOURCE_DIR to its checkout.")
+    message(FATAL_ERROR "Use Kit2D >= 0.8: set KITFS_KIT2D_SOURCE_DIR to its checkout.")
 endif()
 
 function(kitfs_add_kit2d)

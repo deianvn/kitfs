@@ -53,10 +53,10 @@ namespace kitfs {
         }
 
         // Seekable HTTP Range InputStream for WebDAV/WebDAVS streaming (e.g. multi-GB video files)
-        // with a 512 KB sliding chunk buffer and persistent libcurl keep-alive handle.
+        // with a 2 MB sliding chunk buffer, persistent libcurl keep-alive handle, and transient retry.
         class WebDavRangeInputStream final : public InputStream {
         public:
-            static constexpr std::size_t kChunkBytes = 512 * 1024;
+            static constexpr std::size_t kChunkBytes = 2 * 1024 * 1024;
 
             WebDavRangeInputStream(
                 std::string httpUrl,
@@ -131,39 +131,53 @@ namespace kitfs {
                     return Result<void>::success();
                 }
 
-                if (!curl) {
-                    curl = detail::CurlEasy {};
-                    if (!curl)
-                        return Error::make(ErrorCode::IoError, "Failed to initialize libcurl handle");
-                } else {
-                    curl_easy_reset(curl.get());
-                }
-
                 const std::uint64_t chunkLen = std::min<std::uint64_t>(
-                    std::min<std::size_t>(maxLen, 2 * 1024 * 1024),
+                    std::min<std::size_t>(maxLen, 4 * 1024 * 1024),
                     totalSize - startOffset
                 );
                 const std::uint64_t endOffset = startOffset + chunkLen - 1;
                 const std::string rangeStr = std::to_string(startOffset) + "-" + std::to_string(endOffset);
 
+                const bool hadCreds = credentials.has_value() && !credentials->empty();
                 char errBuf[CURL_ERROR_SIZE] {};
                 std::vector<std::uint8_t> fetched;
-                fetched.reserve(static_cast<std::size_t>(chunkLen));
-
-                detail::applyCommonCurlOptions(curl.get(), errBuf, credentials, true);
-                curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-                curl_easy_setopt(curl.get(), CURLOPT_HTTPGET, 1L);
-                curl_easy_setopt(curl.get(), CURLOPT_RANGE, rangeStr.c_str());
-                curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, writeToVectorCallback);
-                curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &fetched);
-
-                const CURLcode rc = curl_easy_perform(curl.get());
+                CURLcode rc = CURLE_OK;
                 long httpCode = 0;
-                curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &httpCode);
-                const bool hadCreds = credentials.has_value() && !credentials->empty();
 
-                if (rc != CURLE_OK || (httpCode != 206 && httpCode != 200)) {
-                    return detail::mapCurlError(rc, httpCode, errBuf, true, false, false, hadCreds);
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    if (attempt > 0 || !curl) {
+                        curl = detail::CurlEasy {};
+                        if (!curl)
+                            return Error::make(ErrorCode::IoError, "Failed to initialize libcurl handle");
+                    } else {
+                        curl_easy_reset(curl.get());
+                    }
+
+                    errBuf[0] = '\0';
+                    fetched.clear();
+                    fetched.reserve(static_cast<std::size_t>(chunkLen));
+
+                    detail::applyCommonCurlOptions(curl.get(), errBuf, credentials, true);
+                    curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+                    curl_easy_setopt(curl.get(), CURLOPT_HTTPGET, 1L);
+                    curl_easy_setopt(curl.get(), CURLOPT_RANGE, rangeStr.c_str());
+                    curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, writeToVectorCallback);
+                    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &fetched);
+
+                    rc = curl_easy_perform(curl.get());
+                    httpCode = 0;
+                    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &httpCode);
+
+                    if (rc == CURLE_OK && (httpCode == 206 || httpCode == 200)) {
+                        break;
+                    }
+                    const bool transient =
+                        rc == CURLE_RECV_ERROR || rc == CURLE_GOT_NOTHING ||
+                        rc == CURLE_SEND_ERROR || rc == CURLE_OPERATION_TIMEDOUT ||
+                        rc == CURLE_COULDNT_CONNECT;
+                    if (!transient || attempt == 1) {
+                        return detail::mapCurlError(rc, httpCode, errBuf, true, false, false, hadCreds);
+                    }
                 }
 
                 if (httpCode == 200 && startOffset > 0) {

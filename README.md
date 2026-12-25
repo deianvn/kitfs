@@ -12,7 +12,7 @@ without a window, or embed the optional file browser in a Kit2D application.
 ## Add KitFS to an application
 
 Use CMake 3.24 or newer. The core needs Threads and ZLIB. See [protocol support](#protocol-support)
-for optional dependencies. Only the UI needs Kit2D (0.7.1 or newer in the 0.7 series).
+for optional dependencies. Only the UI needs Kit2D (0.8 or newer in the 0.8 series).
 
 ```cmake
 # Source checkout. Omit the first line for a core-only subproject.
