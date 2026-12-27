@@ -32,13 +32,29 @@ namespace kitfs::ui {
 
     void BrowserView::update(const kit2d::EventFrame& frame, float deltaTime, const kit2d::Viewport* viewport) {
         if (frame.renderReset) rebuildGraphics();
+        bool hasSystemTextInput = false;
         for (const auto& event : frame.controls) {
-            if (const auto* key = std::get_if<kit2d::KeyEvent>(&event)) {
+            if (std::holds_alternative<kit2d::TextInputEvent>(event)) {
+                hasSystemTextInput = true;
+                break;
+            }
+        }
+        for (const auto& event : frame.controls) {
+            if (const auto* textEv = std::get_if<kit2d::TextInputEvent>(&event)) {
+                if (ctrl.wantsTextInput()) {
+                    kit2d::TextInput text;
+                    text.appendUtf8(textEv->text);
+                    for (char ch : text.typedChars) ctrl.handleTextInput(ch);
+                }
+            } else if (const auto* key = std::get_if<kit2d::KeyEvent>(&event)) {
                 kit2d::TextInput text;
                 const auto code = text.commandKey(*key, ctrl.wantsTextInput());
                 if (text.backspacePressed) ctrl.handleTextBackspace();
-                for (char ch : text.typedChars) ctrl.handleTextInput(ch);
-                if (code == kit2d::Key::Tab && ctrl.focusPane() == FocusPane::CredentialsModal)
+                if (!hasSystemTextInput) {
+                    for (char ch : text.typedChars) ctrl.handleTextInput(ch);
+                }
+                if (code == kit2d::Key::Tab &&
+                    (ctrl.focusPane() == FocusPane::CredentialsModal || ctrl.focusPane() == FocusPane::NewFolderModal))
                     ctrl.handleCommand(NavCommand::Down);
                 else if (const auto command = navigation(code))
                     ctrl.handleCommand(*command);

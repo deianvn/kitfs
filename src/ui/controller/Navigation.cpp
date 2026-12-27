@@ -104,6 +104,7 @@ namespace kitfs::ui {
             case FocusPane::ActionsRail: handleRailCommand(command); break;
             case FocusPane::ContextMenu: handleContextMenuCommand(command); break;
             case FocusPane::CredentialsModal: handleCredentialsCommand(command); break;
+            case FocusPane::NewFolderModal: handleNewFolderCommand(command); break;
             case FocusPane::ConflictModal: handleConflictCommand(command); break;
             case FocusPane::DeleteConfirmation: handleDeleteCommand(command); break;
             case FocusPane::BusyModal:

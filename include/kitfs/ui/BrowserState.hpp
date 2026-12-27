@@ -22,6 +22,7 @@ namespace kitfs::ui {
         ContextMenu,
         ConflictModal,
         CredentialsModal,
+        NewFolderModal,
         BusyModal,
         DeleteConfirmation
     };
@@ -42,7 +43,8 @@ namespace kitfs::ui {
         DeletePermanently = 12,
         Restore = 13,
         RestoreAll = 14,
-        Count = 15,
+        NewFolder = 15,
+        Count = 16,
         Custom = 1024 // Registered custom actions occupy Custom + their index.
     };
 
@@ -188,6 +190,25 @@ namespace kitfs::ui {
         Field focusedField { Field::Username };
 
         // Optional TV on-screen keyboard state (so users with only a TV remote/gamepad can type)
+        bool oskOpen { false };
+        int oskRow { 0 };
+        int oskCol { 0 };
+        bool oskUpper { false };
+    };
+
+    struct NewFolderDialogState {
+        enum class Field : int {
+            Name = 0,
+            Create = 1,
+            Cancel = 2
+        };
+
+        Uri parentDir;
+        std::string folderName;
+        std::string errorMessage;
+        Field focusedField { Field::Name };
+
+        // Optional TV/Phone on-screen keyboard state
         bool oskOpen { false };
         int oskRow { 0 };
         int oskCol { 0 };

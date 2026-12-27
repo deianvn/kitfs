@@ -1,5 +1,6 @@
 #include "BrowserTestSupport.hpp"
 #include "../src/ui/view/Layout.hpp"
+#include <kit2d/core/System.hpp>
 #include <cmath>
 
 #if KITFS_TEST_EXTERNAL_BACKEND
@@ -96,6 +97,10 @@ namespace kit2d::platform {
         return std::make_shared<std::vector<float>>();
     }
 } // namespace kit2d::platform
+
+namespace kit2d {
+    DeviceFormFactor deviceFormFactor() noexcept { return DeviceFormFactor::Desktop; }
+} // namespace kit2d
 
 KITFS_TEST(Utf8CyrillicAndGreekFontLookupAndTruncation) {
     using kit2d::countUtf8Codepoints;

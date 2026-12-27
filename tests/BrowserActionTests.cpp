@@ -336,3 +336,38 @@ KITFS_TEST(TvConflictModalMergeAndOverwrite) {
     CHECK(!dst.child("pack").child("keep.txt").exists().value());
     CHECK_EQ(dst.child("pack").child("shared.txt").readText().value(), std::string("NEW"));
 }
+
+KITFS_TEST(BrowserCreateNewFolderAction) {
+    TempDir tmp;
+    FileSystem fs;
+    auto root = fs.localResource(tmp.root);
+    CHECK(fs.addMount({ "local", "Local", root.uriString(), false, std::nullopt, false, std::nullopt }).ok());
+
+    BrowserController ctrl(fs);
+    CHECK(ctrl.openPath(root.uriString()));
+    CHECK(ctrl.isActionEnabled(ActionKind::NewFolder));
+
+    // Activate NewFolder action -> opens NewFolderModal
+    ctrl.activateAction(ActionKind::NewFolder);
+    CHECK(ctrl.focusPane() == FocusPane::NewFolderModal);
+    CHECK(ctrl.newFolderDialog().has_value());
+    CHECK(ctrl.wantsTextInput());
+
+    // Empty name is rejected with inline error
+    CHECK(!ctrl.confirmNewFolderModal());
+    CHECK(!ctrl.newFolderDialog()->errorMessage.empty());
+
+    // Invalid name containing '/' is rejected
+    for (char ch : std::string("bad/name")) ctrl.handleTextInput(ch);
+    CHECK(!ctrl.confirmNewFolderModal());
+    CHECK(!ctrl.newFolderDialog()->errorMessage.empty());
+
+    // Clear and enter a valid folder name
+    while (!ctrl.newFolderDialog()->folderName.empty()) ctrl.handleTextBackspace();
+    for (char ch : std::string("Movies 2026")) ctrl.handleTextInput(ch);
+    CHECK(ctrl.confirmNewFolderModal());
+    CHECK(ctrl.focusPane() == FocusPane::FileList);
+    CHECK(!ctrl.newFolderDialog().has_value());
+    CHECK(root.child("Movies 2026").exists().value());
+    CHECK_EQ(ctrl.focusedRow()->label, std::string("Movies 2026"));
+}

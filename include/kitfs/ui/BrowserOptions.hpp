@@ -21,7 +21,8 @@ namespace kitfs::ui {
         COPY_PATH = 1u << 6,
         RECYCLE = 1u << 7,
         DELETE = 1u << 8,
-        ALL = (1u << 9) - 1
+        CREATE_FOLDER = 1u << 9,
+        ALL = (1u << 10) - 1
     };
     constexpr Actions operator|(Actions a, Actions b) noexcept {
         return static_cast<Actions>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));

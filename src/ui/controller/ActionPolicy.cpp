@@ -19,6 +19,7 @@ namespace kitfs::ui {
             case ActionKind::DeletePermanently: return "Delete Permanently...";
             case ActionKind::Restore: return "Restore";
             case ActionKind::RestoreAll: return "Restore All";
+            case ActionKind::NewFolder: return "New Folder";
             default: return "";
         }
     }
@@ -60,7 +61,7 @@ namespace kitfs::ui {
         }
         if (isActionEnabled(ActionKind::Run)) actions.push_back(ActionKind::Run);
         for (const auto action : {ActionKind::Copy, ActionKind::Cut, ActionKind::Paste, ActionKind::Select,
-                                  ActionKind::Favourite, ActionKind::CopyPath})
+                                  ActionKind::Favourite, ActionKind::CopyPath, ActionKind::NewFolder})
             if (allowsAction(action)) actions.push_back(action);
         if (isActionEnabled(ActionKind::CreateZip)) actions.push_back(ActionKind::CreateZip);
         if (isActionEnabled(ActionKind::MoveToRecycleBin)) actions.push_back(ActionKind::MoveToRecycleBin);
@@ -122,6 +123,8 @@ namespace kitfs::ui {
             }
             case ActionKind::CreateZip:
                 return !gatherActionTargets().empty();
+            case ActionKind::NewFolder:
+                return !atSourcesRoot && !atRecycleBin && currentDir.isValid();
             default:
                 return false;
         }
@@ -183,6 +186,9 @@ namespace kitfs::ui {
                 break;
             case ActionKind::CreateZip:
                 beginCreateZip(gatherActionTargets(), currentDir);
+                break;
+            case ActionKind::NewFolder:
+                (void)openNewFolderDialog();
                 break;
             default:
                 break;

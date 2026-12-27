@@ -148,7 +148,9 @@ namespace kitfs::ui {
         void renderConflictModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
         void renderDeleteConfirmation(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
         void renderCredentialsModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
-        void renderKeyboard(kit2d::SpriteBatch& batch, float x, float y, float width) const;
+        void renderNewFolderModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
+        void renderKeyboard(kit2d::SpriteBatch& batch, float x, float y, float width, bool upper, int oskRow, int oskCol) const;
+        void handleNewFolderTap(kit2d::Vec2 pos, bool openOskOnFieldTap);
         void renderBusyModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const;
 
         kit2d::Color protocolColor(Protocol proto) const noexcept;

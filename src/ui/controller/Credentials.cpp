@@ -62,6 +62,9 @@ namespace kitfs::ui {
     }
 
     bool BrowserController::wantsTextInput() const noexcept {
+        if (pane == FocusPane::NewFolderModal && newFolderModal && !newFolderModal->oskOpen) {
+            return newFolderModal->focusedField == NewFolderDialogState::Field::Name;
+        }
         if (pane != FocusPane::CredentialsModal || !credsModal || credsModal->oskOpen) return false;
         using Field = CredentialsDialogState::Field;
         const auto field = credsModal->focusedField;
@@ -80,15 +83,27 @@ namespace kitfs::ui {
     }
 
     void BrowserController::handleTextInput(char ch) {
-        if (pane != FocusPane::CredentialsModal || !credsModal)
-            return;
         if (ch < 32 || ch > 126)
+            return;
+        if (pane == FocusPane::NewFolderModal && newFolderModal) {
+            newFolderModal->folderName.push_back(ch);
+            newFolderModal->errorMessage.clear();
+            return;
+        }
+        if (pane != FocusPane::CredentialsModal || !credsModal)
             return;
         if (auto* buf = activeCredentialTextBuffer())
             buf->push_back(ch);
     }
 
     void BrowserController::handleTextBackspace() {
+        if (pane == FocusPane::NewFolderModal && newFolderModal) {
+            if (!newFolderModal->folderName.empty()) {
+                newFolderModal->folderName.pop_back();
+                newFolderModal->errorMessage.clear();
+            }
+            return;
+        }
         if (pane != FocusPane::CredentialsModal || !credsModal)
             return;
         if (auto* buf = activeCredentialTextBuffer(); buf && !buf->empty())
@@ -345,6 +360,197 @@ namespace kitfs::ui {
                 beginExtract(op.targetUri, op.extractMode);
                 break;
             case PendingKind::None:
+                break;
+        }
+    }
+
+    bool BrowserController::openNewFolderDialog() {
+        if (!isActionEnabled(ActionKind::NewFolder)) return false;
+        NewFolderDialogState dlg;
+        dlg.parentDir = currentDir;
+        dlg.focusedField = NewFolderDialogState::Field::Name;
+        newFolderModal = std::move(dlg);
+        contextMenuModal.reset();
+        pane = FocusPane::NewFolderModal;
+        return true;
+    }
+
+    void BrowserController::focusNewFolderField(NewFolderDialogState::Field field, bool openOsk) {
+        if (pane != FocusPane::NewFolderModal || !newFolderModal) return;
+        newFolderModal->focusedField = field;
+        if (field == NewFolderDialogState::Field::Name && openOsk) {
+            newFolderModal->oskOpen = true;
+            newFolderModal->oskRow = 0;
+            newFolderModal->oskCol = 0;
+        } else {
+            newFolderModal->oskOpen = false;
+        }
+    }
+
+    void BrowserController::tapNewFolderOskKey(int row, int col) {
+        if (pane != FocusPane::NewFolderModal || !newFolderModal) return;
+        const auto& rows = oskRows(newFolderModal->oskUpper);
+        const int totalRows = static_cast<int>(rows.size()) + 1;
+        if (row < 0 || row >= totalRows) return;
+        if (row < static_cast<int>(rows.size())) {
+            const auto& rstr = rows[static_cast<std::size_t>(row)];
+            if (col < 0 || col >= static_cast<int>(rstr.size())) return;
+            newFolderModal->folderName.push_back(rstr[static_cast<std::size_t>(col)]);
+            newFolderModal->errorMessage.clear();
+        } else {
+            if (col == 0) newFolderModal->oskUpper = !newFolderModal->oskUpper;
+            else if (col == 1) {
+                newFolderModal->folderName.push_back(' ');
+                newFolderModal->errorMessage.clear();
+            } else if (col == 2) {
+                if (!newFolderModal->folderName.empty()) {
+                    newFolderModal->folderName.pop_back();
+                    newFolderModal->errorMessage.clear();
+                }
+            } else if (col == 3) {
+                newFolderModal->oskOpen = false;
+                newFolderModal->focusedField = NewFolderDialogState::Field::Create;
+            }
+        }
+    }
+
+    void BrowserController::cancelNewFolderModal() {
+        newFolderModal.reset();
+        if (pane == FocusPane::NewFolderModal) pane = FocusPane::FileList;
+    }
+
+    bool BrowserController::confirmNewFolderModal() {
+        if (pane != FocusPane::NewFolderModal || !newFolderModal) return false;
+        std::string name = newFolderModal->folderName;
+        while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+
+        if (name.empty()) {
+            newFolderModal->errorMessage = "Folder name cannot be empty.";
+            newFolderModal->focusedField = NewFolderDialogState::Field::Name;
+            return false;
+        }
+        if (name == "." || name == ".." ||
+            name.find('/') != std::string::npos ||
+            name.find('\\') != std::string::npos) {
+            newFolderModal->errorMessage = "Folder name cannot contain '/', '\\', or '..'.";
+            newFolderModal->focusedField = NewFolderDialogState::Field::Name;
+            return false;
+        }
+
+        const Uri parent = newFolderModal->parentDir;
+        const Uri newDirUri = parent.child(name);
+        const auto res = fs.mkdir(newDirUri, /*recursive=*/false);
+        if (!res) {
+            if (res.error().isAuthError()) {
+                newFolderModal.reset();
+                PendingOperation pending;
+                pending.kind = PendingKind::Browse;
+                pending.targetUri = parent;
+                openCredentialsPrompt(parent, res.error(), std::move(pending));
+                return false;
+            }
+            newFolderModal->errorMessage = res.error().message.empty()
+                ? "Failed to create folder."
+                : res.error().message;
+            return false;
+        }
+
+        newFolderModal.reset();
+        pane = FocusPane::FileList;
+        const std::string createdUriStr = newDirUri.toString();
+        refresh();
+        for (int i = 0; i < static_cast<int>(rowList.size()); ++i) {
+            if (rowList[static_cast<std::size_t>(i)].uri == createdUriStr) {
+                rowIndex = i;
+                clampScroll();
+                break;
+            }
+        }
+        setToast(StatusToast::Severity::Success, "Created folder '" + name + "'");
+        return true;
+    }
+
+    void BrowserController::handleNewFolderOskCommand(NavCommand cmd) {
+        if (!newFolderModal) return;
+        const auto& rows = oskRows(newFolderModal->oskUpper);
+        const int totalRows = static_cast<int>(rows.size()) + 1;
+        auto rowLen = [&](int r) -> int {
+            return r < static_cast<int>(rows.size()) ? static_cast<int>(rows[static_cast<std::size_t>(r)].size()) : 4;
+        };
+        switch (cmd) {
+            case NavCommand::Up:
+                newFolderModal->oskRow = (newFolderModal->oskRow + totalRows - 1) % totalRows;
+                newFolderModal->oskCol = std::min(newFolderModal->oskCol, rowLen(newFolderModal->oskRow) - 1);
+                break;
+            case NavCommand::Down:
+                newFolderModal->oskRow = (newFolderModal->oskRow + 1) % totalRows;
+                newFolderModal->oskCol = std::min(newFolderModal->oskCol, rowLen(newFolderModal->oskRow) - 1);
+                break;
+            case NavCommand::Left: {
+                const int len = rowLen(newFolderModal->oskRow);
+                newFolderModal->oskCol = (newFolderModal->oskCol + len - 1) % len;
+                break;
+            }
+            case NavCommand::Right: {
+                const int len = rowLen(newFolderModal->oskRow);
+                newFolderModal->oskCol = (newFolderModal->oskCol + 1) % len;
+                break;
+            }
+            case NavCommand::Confirm:
+                tapNewFolderOskKey(newFolderModal->oskRow, newFolderModal->oskCol);
+                break;
+            case NavCommand::Back:
+                newFolderModal->oskOpen = false;
+                break;
+        }
+    }
+
+    void BrowserController::handleNewFolderCommand(NavCommand cmd) {
+        if (!newFolderModal) {
+            pane = FocusPane::FileList;
+            return;
+        }
+        if (newFolderModal->oskOpen) {
+            handleNewFolderOskCommand(cmd);
+            return;
+        }
+        using F = NewFolderDialogState::Field;
+        switch (cmd) {
+            case NavCommand::Back:
+                cancelNewFolderModal();
+                break;
+            case NavCommand::Up:
+                if (newFolderModal->focusedField == F::Create || newFolderModal->focusedField == F::Cancel)
+                    newFolderModal->focusedField = F::Name;
+                else
+                    newFolderModal->focusedField = F::Create;
+                break;
+            case NavCommand::Down:
+                if (newFolderModal->focusedField == F::Name)
+                    newFolderModal->focusedField = F::Create;
+                else
+                    newFolderModal->focusedField = F::Name;
+                break;
+            case NavCommand::Left:
+            case NavCommand::Right:
+                if (newFolderModal->focusedField == F::Create) newFolderModal->focusedField = F::Cancel;
+                else if (newFolderModal->focusedField == F::Cancel) newFolderModal->focusedField = F::Create;
+                break;
+            case NavCommand::Confirm:
+                if (newFolderModal->focusedField == F::Name) {
+                    if (!newFolderModal->folderName.empty()) {
+                        (void)confirmNewFolderModal();
+                    } else {
+                        newFolderModal->oskOpen = true;
+                        newFolderModal->oskRow = 0;
+                        newFolderModal->oskCol = 0;
+                    }
+                } else if (newFolderModal->focusedField == F::Create) {
+                    (void)confirmNewFolderModal();
+                } else {
+                    cancelNewFolderModal();
+                }
                 break;
         }
     }

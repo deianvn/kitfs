@@ -1,10 +1,13 @@
 #include "kitfs/ui/BrowserView.hpp"
 #include "Layout.hpp"
 
+#include <kit2d/core/System.hpp>
+
 namespace kitfs::ui {
 
     void BrowserView::handleTapAtWorldPos(kit2d::Vec2 pos, bool isRightClick, bool fromTouch) {
-        const bool openOskOnFieldTap = fromTouch || isPhoneLayout();
+        // On Android phone/tablet (and iOS), use the native OS soft keyboard instead of the built-in TV OSK.
+        const bool openOskOnFieldTap = !kit2d::usesSystemTextKeyboard() && (fromTouch || isPhoneLayout());
         if (ctrl.focusPane() == FocusPane::SettingsRail) {
             const auto panel = settingsBounds(lastBounds, isPhoneLayout());
             if (!panel.contains(pos)) { ctrl.closeSettings(); return; }
@@ -20,6 +23,13 @@ namespace kitfs::ui {
         }
         if (!isRightClick && (ctrl.focusPane() == FocusPane::FileList || ctrl.focusPane() == FocusPane::ActionsRail)) {
             const auto layout = computeLayout(lastBounds);
+            if (layout.phone && ctrl.isActionEnabled(ActionKind::NewFolder)) {
+                const float nx = lastBounds.x + lastBounds.width - layout.pad - 44 - 52;
+                if (pointInRect(pos.x, pos.y, nx, lastBounds.y + 10, 44, 44)) {
+                    (void)ctrl.openNewFolderDialog();
+                    return;
+                }
+            }
             const bool settingsHit = layout.phone
                 ? pointInRect(pos.x, pos.y, lastBounds.x + lastBounds.width - layout.pad - 44, lastBounds.y + 10, 44, 44)
                 : pointInRect(pos.x, pos.y, layout.listX + 6, layout.contentY + 4, 134, 30);
@@ -80,7 +90,34 @@ namespace kitfs::ui {
             handleCredentialsTap(pos, openOskOnFieldTap);
             return;
         }
+        if (ctrl.focusPane() == FocusPane::NewFolderModal && ctrl.newFolderDialog()) {
+            if (!isRightClick) handleNewFolderTap(pos, openOskOnFieldTap);
+            return;
+        }
         handleListTap(pos, isRightClick, fromTouch);
+    }
+
+    void BrowserView::handleNewFolderTap(kit2d::Vec2 pos, bool openOskOnFieldTap) {
+        const auto& dlg = *ctrl.newFolderDialog();
+        const NewFolderLayout layout(lastBounds, dlg, uiTheme);
+        if (layout.nameField.contains(pos)) {
+            ctrl.focusNewFolderField(NewFolderDialogState::Field::Name, openOskOnFieldTap);
+            return;
+        }
+        if (layout.createBtn.contains(pos)) {
+            (void)ctrl.confirmNewFolderModal();
+            return;
+        }
+        if (layout.cancelBtn.contains(pos)) {
+            ctrl.cancelNewFolderModal();
+            return;
+        }
+        if (dlg.oskOpen) {
+            const KeyboardLayout keyboard(layout.panel.x, layout.keyboardY, layout.panel.width, uiTheme, dlg.oskUpper);
+            if (const auto key = keyboard.hitTest(pos)) {
+                ctrl.tapNewFolderOskKey(key->first, key->second);
+            }
+        }
     }
 
     void BrowserView::handleCredentialsTap(kit2d::Vec2 pos, bool openOskOnFieldTap) {

@@ -99,14 +99,37 @@ namespace kitfs::ui {
         }
     };
 
+    struct NewFolderLayout {
+        Bounds panel, nameField, createBtn, cancelBtn;
+        float keyboardY;
+
+        NewFolderLayout(const kit2d::Rect& area, const NewFolderDialogState& dialog, const Theme& theme) {
+            const float maxWidth = std::max(300.0f, static_cast<float>(area.width) - 24.0f);
+            const float width = std::min(maxWidth, 640.0f);
+            const float baseHeight = dialog.errorMessage.empty() ? 228.0f : 256.0f;
+            const float oskHeight = dialog.oskOpen ? (theme.textScale > 0 ? 250.0f : 210.0f) : 0.0f;
+            const float height = std::min(static_cast<float>(area.height) - 24.0f, baseHeight + oskHeight);
+            panel = {area.x + (area.width - width) * 0.5f, area.y + (area.height - height) * 0.5f, width, height};
+            nameField = {panel.x + 24.0f, panel.y + 92.0f, panel.width - 48.0f, 44.0f};
+            const float btnY = dialog.errorMessage.empty() ? (panel.y + 154.0f) : (panel.y + 182.0f);
+            const float btnW = (panel.width - 68.0f) * 0.5f;
+            createBtn = {panel.x + 24.0f, btnY, btnW, 46.0f};
+            cancelBtn = {panel.x + 44.0f + btnW, btnY, btnW, 46.0f};
+            keyboardY = btnY + 58.0f;
+        }
+    };
+
     struct KeyboardLayout {
         float left, top, width, keyHeight;
         const std::vector<std::string>& rows;
         static constexpr std::array<const char*, 4> commands {"SHIFT", "SPACE", "BKSP", "DONE"};
 
-        KeyboardLayout(float x, float y, float w, const Theme& theme, const CredentialsDialogState& dialog)
+        KeyboardLayout(float x, float y, float w, const Theme& theme, bool oskUpper)
             : left(x + 24.0f), top(y), width(w - 48.0f), keyHeight(theme.textScale > 0 ? 42.0f : 34.0f),
-              rows(BrowserController::oskRows(dialog.oskUpper)) {}
+              rows(BrowserController::oskRows(oskUpper)) {}
+
+        KeyboardLayout(float x, float y, float w, const Theme& theme, const CredentialsDialogState& dialog)
+            : KeyboardLayout(x, y, w, theme, dialog.oskUpper) {}
 
         int commandRow() const { return static_cast<int>(rows.size()); }
         int columns(int row) const {
@@ -211,6 +234,7 @@ namespace kitfs::ui {
             case ActionKind::DeletePermanently: return Icon::Trash;
             case ActionKind::Restore:
             case ActionKind::RestoreAll: return Icon::Restore;
+            case ActionKind::NewFolder: return Icon::Folder;
             default: return Icon::File;
         }
     }

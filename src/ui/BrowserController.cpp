@@ -94,7 +94,7 @@ namespace kitfs::ui {
             returnToSettings = false;
             pane = FocusPane::SettingsRail;
         }
-        if (filterRefreshPending && !isBusy() && !credsModal && !conflictModal && !deleteModal) {
+        if (filterRefreshPending && !isBusy() && !credsModal && !newFolderModal && !conflictModal && !deleteModal) {
             refreshVisibleRows();
         }
         if (heldNavigation && (pane == FocusPane::FileList || pane == FocusPane::ActionsRail || pane == FocusPane::SettingsRail)) {

@@ -140,18 +140,78 @@ namespace kitfs::ui {
                 drawField(layout.domain.y, "Domain", dlg.domain, false, CredentialsDialogState::Field::Domain);
         }
 
-        if (dlg.oskOpen) renderKeyboard(batch, mx, layout.keyboardY, mw);
+        if (dlg.oskOpen) renderKeyboard(batch, mx, layout.keyboardY, mw, dlg.oskUpper, dlg.oskRow, dlg.oskCol);
     }
 
-    void BrowserView::renderKeyboard(kit2d::SpriteBatch& batch, float x, float y, float width) const {
-        const auto& dialog = *ctrl.credentialsDialog();
-        const KeyboardLayout layout(x, y, width, uiTheme, dialog);
+    void BrowserView::renderNewFolderModal(kit2d::SpriteBatch& batch, const kit2d::Rect& bounds) const {
+        const auto& dlg = *ctrl.newFolderDialog();
+        const NewFolderLayout layout(bounds, dlg, uiTheme);
+        const auto [mx, my, mw, mh] = layout.panel;
+        atlas.drawRect(batch, bounds.x, bounds.y, bounds.width, bounds.height, uiTheme.modalScrim);
+        atlas.drawRect(batch, mx, my, mw, mh, uiTheme.modalBg);
+        atlas.drawBorder(batch, mx, my, mw, mh, 2.0f, uiTheme.accent);
+
+        atlas.drawIcon(batch, Icon::Folder, mx + 24.0f, my + 18.0f, 24.0f, uiTheme.accent);
+        atlas.drawText(batch, "NEW FOLDER", mx + 58.0f, my + 22.0f, fontScale(2.2f), uiTheme.accent, mw - 82.0f);
+        const std::string parentPath = ctrl.fileSystem().displayPathForUri(dlg.parentDir);
+        atlas.drawText(batch, "Inside: " + parentPath, mx + 24.0f, my + 56.0f, fontScale(1.7f), uiTheme.textSecondary, mw - 48.0f);
+
+        const bool nameFocused = !dlg.oskOpen && dlg.focusedField == NewFolderDialogState::Field::Name;
+        atlas.drawRect(batch, layout.nameField.x, layout.nameField.y, layout.nameField.width, layout.nameField.height, uiTheme.inputBg);
+        atlas.drawBorder(batch, layout.nameField.x, layout.nameField.y, layout.nameField.width, layout.nameField.height,
+            nameFocused ? 2.0f : 1.0f, nameFocused ? uiTheme.accent : uiTheme.panelBorder);
+
+        std::string display = dlg.folderName;
+        if (nameFocused) display.push_back('_');
+        const bool placeholder = dlg.folderName.empty() && !nameFocused;
+        atlas.drawText(
+            batch,
+            placeholder ? "Folder name..." : display,
+            layout.nameField.x + 12.0f,
+            layout.nameField.y + (uiTheme.textScale > 0 ? 8.0f : 14.0f),
+            fontScale(2.0f),
+            placeholder ? uiTheme.textMuted : uiTheme.textPrimary,
+            layout.nameField.width - 24.0f
+        );
+
+        if (!dlg.errorMessage.empty()) {
+            atlas.drawText(batch, dlg.errorMessage, mx + 24.0f, layout.nameField.y + 52.0f,
+                fontScale(1.6f), uiTheme.danger, mw - 48.0f);
+        }
+
+        const bool createFocus = !dlg.oskOpen && dlg.focusedField == NewFolderDialogState::Field::Create;
+        const bool cancelFocus = !dlg.oskOpen && dlg.focusedField == NewFolderDialogState::Field::Cancel;
+        atlas.drawRect(batch, layout.createBtn.x, layout.createBtn.y, layout.createBtn.width, layout.createBtn.height,
+            createFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
+        atlas.drawBorder(batch, layout.createBtn.x, layout.createBtn.y, layout.createBtn.width, layout.createBtn.height,
+            createFocus ? 2.0f : 1.0f, createFocus ? uiTheme.success : uiTheme.panelBorder);
+        atlas.drawText(batch, "CREATE", layout.createBtn.x + 20.0f,
+            layout.createBtn.y + (uiTheme.textScale > 0 ? 9.0f : 15.0f), fontScale(2.0f),
+            createFocus ? uiTheme.success : uiTheme.textPrimary);
+
+        atlas.drawRect(batch, layout.cancelBtn.x, layout.cancelBtn.y, layout.cancelBtn.width, layout.cancelBtn.height,
+            cancelFocus ? uiTheme.actionFocused : uiTheme.actionIdle);
+        atlas.drawBorder(batch, layout.cancelBtn.x, layout.cancelBtn.y, layout.cancelBtn.width, layout.cancelBtn.height,
+            cancelFocus ? 2.0f : 1.0f, cancelFocus ? uiTheme.danger : uiTheme.panelBorder);
+        atlas.drawText(batch, "CANCEL", layout.cancelBtn.x + 20.0f,
+            layout.cancelBtn.y + (uiTheme.textScale > 0 ? 9.0f : 15.0f), fontScale(2.0f),
+            cancelFocus ? uiTheme.danger : uiTheme.textSecondary);
+
+        if (dlg.oskOpen) renderKeyboard(batch, mx, layout.keyboardY, mw, dlg.oskUpper, dlg.oskRow, dlg.oskCol);
+    }
+
+    void BrowserView::renderKeyboard(
+        kit2d::SpriteBatch& batch,
+        float x, float y, float width,
+        bool upper, int oskRow, int oskCol
+    ) const {
+        const KeyboardLayout layout(x, y, width, uiTheme, upper);
         const float scale = fontScale(2.0f);
         for (int r = 0; r <= layout.commandRow(); ++r) {
             const bool utility = r == layout.commandRow();
             for (int c = 0; c < layout.columns(r); ++c) {
                 const auto [left, top, w, h] = layout.key(r, c);
-                const bool focused = dialog.oskRow == r && dialog.oskCol == c;
+                const bool focused = oskRow == r && oskCol == c;
                 const auto idle = utility ? uiTheme.actionIdle : uiTheme.inputBg;
                 atlas.drawRect(batch, left, top, w, h, focused ? uiTheme.actionFocused : idle);
                 atlas.drawBorder(batch, left, top, w, h, focused ? 2.0f : 1.0f,

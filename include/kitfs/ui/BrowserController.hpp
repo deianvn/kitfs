@@ -104,6 +104,13 @@ namespace kitfs::ui {
         void confirmCredentialsModal();
         void cancelCredentialsModal();
 
+        // New Folder modal helpers (works on Local, SMB, WebDAV, FTP)
+        bool openNewFolderDialog();
+        void focusNewFolderField(NewFolderDialogState::Field field, bool openOsk = false);
+        void tapNewFolderOskKey(int row, int col);
+        bool confirmNewFolderModal();
+        void cancelNewFolderModal();
+
         // Text input for the Credentials Modal (hardware keyboard support)
         bool wantsTextInput() const noexcept;
         void handleTextInput(char ch);
@@ -175,6 +182,7 @@ namespace kitfs::ui {
         const std::optional<ConflictDialogState>& conflictDialog() const noexcept { return conflictModal; }
         const std::optional<DeleteConfirmationState>& deleteConfirmation() const noexcept { return deleteModal; }
         const std::optional<CredentialsDialogState>& credentialsDialog() const noexcept { return credsModal; }
+        const std::optional<NewFolderDialogState>& newFolderDialog() const noexcept { return newFolderModal; }
         const std::optional<StatusToast>& toast() const noexcept { return statusToast; }
 
         // OSK layout helpers for rendering
@@ -269,6 +277,8 @@ namespace kitfs::ui {
         void handleContextMenuCommand(NavCommand cmd);
         std::vector<ContextMenuActionItem> contextActions() const;
         void handleCredentialsCommand(NavCommand cmd);
+        void handleNewFolderCommand(NavCommand cmd);
+        void handleNewFolderOskCommand(NavCommand cmd);
         void handleConflictCommand(NavCommand cmd);
         void handleOskCommand(NavCommand cmd);
         std::string* activeCredentialTextBuffer();
@@ -323,6 +333,7 @@ namespace kitfs::ui {
         std::optional<DeleteConfirmationState> deleteModal;
         std::optional<FileActionRequest> pendingDeletion;
         std::optional<CredentialsDialogState> credsModal;
+        std::optional<NewFolderDialogState> newFolderModal;
         PendingOperation pendingOp;
         std::optional<StatusToast> statusToast;
     };

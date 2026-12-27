@@ -48,6 +48,9 @@ namespace kitfs::ui {
         case ActionKind::DeletePermanently:
             group = Actions::DELETE;
             break;
+        case ActionKind::NewFolder:
+            group = Actions::CREATE_FOLDER;
+            break;
         default:
             return customAction(action) != nullptr;
         }
@@ -64,6 +67,10 @@ namespace kitfs::ui {
             clip.clear();
         if (!hasAction(actions, Actions::SELECT))
             exitSelectMode();
+        if (!hasAction(actions, Actions::CREATE_FOLDER)) {
+            newFolderModal.reset();
+            if (pane == FocusPane::NewFolderModal) pane = FocusPane::FileList;
+        }
         closeContextMenu();
         if (pane == FocusPane::ActionsRail)
             pane = FocusPane::FileList;

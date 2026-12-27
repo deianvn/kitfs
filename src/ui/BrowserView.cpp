@@ -189,6 +189,8 @@ namespace kitfs::ui {
             renderConflictModal(spriteBatch, bounds);
         } else if (ctrl.focusPane() == FocusPane::CredentialsModal && ctrl.credentialsDialog()) {
             renderCredentialsModal(spriteBatch, bounds);
+        } else if (ctrl.focusPane() == FocusPane::NewFolderModal && ctrl.newFolderDialog()) {
+            renderNewFolderModal(spriteBatch, bounds);
         } else if (ctrl.focusPane() == FocusPane::DeleteConfirmation && ctrl.deleteConfirmation()) {
             renderDeleteConfirmation(spriteBatch, bounds);
         }

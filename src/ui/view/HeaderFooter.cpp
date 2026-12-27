@@ -45,6 +45,13 @@ namespace kitfs::ui {
                 atlas.drawRect(batch, sx + 10, sy, 24, 2, uiTheme.accent);
                 atlas.drawRect(batch, sx + (i == 1 ? 25 : 15), sy - 3, 4, 8, uiTheme.accent);
             }
+            // Quick "+ Folder" button on Phone when inside any writable directory
+            if (ctrl.isActionEnabled(ActionKind::NewFolder)) {
+                const float nx = sx - 52;
+                atlas.drawRect(batch, nx, y + 10, 44, 44, uiTheme.actionIdle);
+                atlas.drawBorder(batch, nx, y + 10, 44, 44, 1.5f, uiTheme.accent);
+                atlas.drawText(batch, "+", nx + 15, y + 18, fontScale(2.8f), uiTheme.accent);
+            }
         }
 
         // Protocol & Location Badge
