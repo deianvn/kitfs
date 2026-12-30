@@ -368,3 +368,41 @@ KITFS_TEST(EncodingSettingsReturnAfterAsyncRefreshAndNotifyTheHost) {
     CHECK(ctrl.focusPane() == FocusPane::SettingsRail);
     CHECK_EQ(ctrl.focusedSetting(), 1);
 }
+
+KITFS_TEST(FoldersOnlyModeHidesFilesAndAllowsSelectingDirectories) {
+    TempDir tmp;
+    std::filesystem::create_directories(tmp.root / "ProjectAlpha");
+    std::filesystem::create_directories(tmp.root / "ProjectBeta");
+    writeFile(tmp.root / "README.md", "hello");
+    writeFile(tmp.root / "main.cpp", "int main() {}");
+
+    FileSystem fs;
+    std::string chosenDir;
+    BrowserCallbacks callbacks;
+    callbacks.onSelectDirectory = [&](Resource res) {
+        if (const auto p = res.uri().toLocalPath()) chosenDir = p->string();
+    };
+
+    BrowserController ctrl(fs, BrowserOptions::foldersOnly(), callbacks);
+    ctrl.setMode(BrowserMode::SelectDirectory);
+    ctrl.setAutoDiscoveryEnabled(false);
+    ctrl.setAsyncOperationsEnabled(false);
+
+    CHECK(ctrl.openPath(tmp.root.string()));
+    bool sawAlpha = false;
+    bool sawBeta = false;
+    bool sawAnyFile = false;
+    for (const auto& row : ctrl.rows()) {
+        if (row.kind == BrowserRow::Kind::Entry) {
+            if (!row.entry.isDirectory()) sawAnyFile = true;
+            if (row.label == "ProjectAlpha") sawAlpha = true;
+            if (row.label == "ProjectBeta") sawBeta = true;
+        }
+    }
+    CHECK(sawAlpha);
+    CHECK(sawBeta);
+    CHECK(!sawAnyFile);
+
+    CHECK(ctrl.selectTargetDirectory());
+    CHECK(!chosenDir.empty());
+}

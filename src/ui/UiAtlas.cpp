@@ -13,6 +13,10 @@
 #include <stdexcept>
 #if KITFS_UI_HAS_TTF
 #include <kit2d/text/Font.hpp>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreText/CoreText.h>
 #endif
 
 namespace kitfs::ui {
@@ -95,11 +99,163 @@ namespace kitfs::ui {
             drawClippedSprite(batch, kit2d::TextureView(entry->second.texture), x, y - 3.0f * scale,
                               static_cast<float>(size.x) / density, static_cast<float>(size.y) / density, color, clip);
         }
+#elif defined(__APPLE__)
+        struct Cached { kit2d::Texture texture; float ascentPx; std::uint64_t used; };
+        float density { 2.0f };
+        std::map<int, CTFontRef> fonts;
+        std::unordered_map<std::string, Cached> cache;
+        std::uint64_t clock { 0 };
+
+        ~SmoothText() {
+            for (auto& [sz, f] : fonts) {
+                if (f) CFRelease(f);
+            }
+        }
+
+        CTFontRef font(float scale) {
+            const int size = std::max(10, static_cast<int>(std::lround(10.0f * scale * density)));
+            auto it = fonts.find(size);
+            if (it != fonts.end()) return it->second;
+            CTFontRef f = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, static_cast<CGFloat>(size), nullptr);
+            if (!f) {
+                f = CTFontCreateWithName(CFSTR("Helvetica Neue"), static_cast<CGFloat>(size), nullptr);
+            }
+            fonts[size] = f;
+            return f;
+        }
+
+        float width(std::string_view text, float scale) {
+            if (text.empty()) return 0.0f;
+            CTFontRef f = font(scale);
+            if (!f) return 0.0f;
+            CFStringRef str = CFStringCreateWithBytes(
+                kCFAllocatorDefault,
+                reinterpret_cast<const UInt8*>(text.data()),
+                static_cast<CFIndex>(text.size()),
+                kCFStringEncodingUTF8,
+                false
+            );
+            if (!str) return 0.0f;
+            const void* keys[] = { kCTFontAttributeName };
+            const void* vals[] = { f };
+            CFDictionaryRef attrs = CFDictionaryCreate(
+                kCFAllocatorDefault, keys, vals, 1,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+            );
+            CFAttributedStringRef attrStr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+            CTLineRef line = CTLineCreateWithAttributedString(attrStr);
+            const double w = CTLineGetTypographicBounds(line, nullptr, nullptr, nullptr);
+            CFRelease(line);
+            CFRelease(attrStr);
+            CFRelease(attrs);
+            CFRelease(str);
+            return static_cast<float>(w) / density;
+        }
+
+        void draw(kit2d::SpriteBatch& batch, std::string_view text, float x, float y,
+                  float scale, kit2d::Color color, float maxWidth,
+                  const std::optional<std::pair<float, float>>& clip) {
+            CTFontRef f = font(scale);
+            if (!f || text.empty()) return;
+            std::string display(text);
+            if (maxWidth > 0.0f && width(display, scale) > maxWidth) {
+                std::size_t low = 0, high = kit2d::countUtf8Codepoints(display);
+                while (low < high) {
+                    const auto mid = (low + high + 1) / 2;
+                    if (width(kit2d::truncateUtf8(text, mid), scale) <= maxWidth) low = mid;
+                    else high = mid - 1;
+                }
+                if (!low) return;
+                display = kit2d::truncateUtf8(text, low);
+            }
+            const int sizeKey = std::max(10, static_cast<int>(std::lround(10.0f * scale * density)));
+            const auto key = std::to_string(sizeKey) + ':' + display;
+            auto entry = cache.find(key);
+            if (entry == cache.end()) {
+                if (cache.size() >= 256) {
+                    const auto oldest = std::min_element(cache.begin(), cache.end(), [](const auto& a, const auto& b) {
+                        return a.second.used < b.second.used;
+                    });
+                    cache.erase(oldest);
+                }
+
+                CFStringRef str = CFStringCreateWithBytes(
+                    kCFAllocatorDefault,
+                    reinterpret_cast<const UInt8*>(display.data()),
+                    static_cast<CFIndex>(display.size()),
+                    kCFStringEncodingUTF8,
+                    false
+                );
+                if (!str) return;
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                const CGFloat whiteComps[4] = { 1.0, 1.0, 1.0, 1.0 };
+                CGColorRef white = CGColorCreate(cs, whiteComps);
+                const void* keys[] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+                const void* vals[] = { f, white };
+                CFDictionaryRef attrs = CFDictionaryCreate(
+                    kCFAllocatorDefault, keys, vals, 2,
+                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+                );
+                CFAttributedStringRef attrStr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+                CTLineRef line = CTLineCreateWithAttributedString(attrStr);
+
+                CGFloat ascent = 0.0, descent = 0.0, leading = 0.0;
+                const double lineW = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+                const int bmpW = std::max(1, static_cast<int>(std::ceil(lineW)) + 4);
+                const int bmpH = std::max(1, static_cast<int>(std::ceil(ascent + descent)) + 4);
+                std::vector<std::uint8_t> pixels(static_cast<std::size_t>(bmpW) * static_cast<std::size_t>(bmpH) * 4, 0);
+
+                CGContextRef ctx = CGBitmapContextCreate(
+                    pixels.data(), static_cast<std::size_t>(bmpW), static_cast<std::size_t>(bmpH),
+                    8, static_cast<std::size_t>(bmpW) * 4, cs,
+                    static_cast<std::uint32_t>(kCGImageAlphaPremultipliedLast) |
+                    static_cast<std::uint32_t>(kCGBitmapByteOrder32Big)
+                );
+                if (ctx) {
+                    CGContextSetShouldAntialias(ctx, true);
+                    CGContextSetAllowsFontSmoothing(ctx, false);
+                    CGContextSetShouldSmoothFonts(ctx, false);
+                    CGContextSetTextPosition(ctx, 1.0, std::ceil(descent) + 2.0);
+                    CTLineDraw(line, ctx);
+                    CGContextRelease(ctx);
+                }
+
+                CFRelease(line);
+                CFRelease(attrStr);
+                CFRelease(attrs);
+                CGColorRelease(white);
+                CGColorSpaceRelease(cs);
+                CFRelease(str);
+
+                // Un-premultiply white RGBA so tinting works cleanly on both light and dark backgrounds
+                for (std::size_t i = 0; i < pixels.size(); i += 4) {
+                    if (pixels[i + 3] > 0) {
+                        pixels[i + 0] = 255;
+                        pixels[i + 1] = 255;
+                        pixels[i + 2] = 255;
+                    }
+                }
+
+                auto texture = kit2d::Texture::fromRgba(bmpW, bmpH, pixels.data(), static_cast<std::size_t>(bmpW) * 4);
+                texture.setFilter(kit2d::TextureFilter::Linear);
+                entry = cache.emplace(key, Cached { std::move(texture), static_cast<float>(ascent), ++clock }).first;
+            }
+            entry->second.used = ++clock;
+            const auto size = entry->second.texture.getSize();
+            drawClippedSprite(
+                batch, kit2d::TextureView(entry->second.texture),
+                x, y - 2.5f * scale,
+                static_cast<float>(size.x) / density,
+                static_cast<float>(size.y) / density,
+                color, clip
+            );
+        }
 #endif
     };
 
     UiAtlas::UiAtlas() = default;
     UiAtlas::~UiAtlas() = default;
+    void UiAtlas::clearFont() noexcept { smooth.reset(); }
     bool UiAtlas::usesSmoothFonts() const noexcept { return static_cast<bool>(smooth); }
     bool UiAtlas::setFont(std::string path, float pixelScale) {
         if (!std::isfinite(pixelScale) || pixelScale <= 0) return false;
@@ -122,6 +278,13 @@ namespace kitfs::ui {
             std::fprintf(stderr, "KitFS: could not load browser font: %s\n", error.what());
             return false;
         }
+#elif defined(__APPLE__)
+        (void)path;
+        auto next = std::make_unique<SmoothText>();
+        next->density = std::clamp(pixelScale, 1.0f, 4.0f);
+        if (!next->font(2.0f)) return false;
+        smooth = std::move(next);
+        return true;
 #else
         (void)path; (void)pixelScale;
         return false;
@@ -129,7 +292,7 @@ namespace kitfs::ui {
     }
 
     void UiAtlas::build() {
-#if KITFS_UI_HAS_TTF
+#if KITFS_UI_HAS_TTF || defined(__APPLE__)
         if (smooth) smooth->cache.clear();
 #endif
         constexpr int atlasW = 256;
@@ -253,7 +416,7 @@ namespace kitfs::ui {
 
     float UiAtlas::measureTextWidth(std::string_view text, float scale) const {
         if (scale <= 0 || text.empty()) return 0;
-#if KITFS_UI_HAS_TTF
+#if KITFS_UI_HAS_TTF || defined(__APPLE__)
         if (smooth) return smooth->width(text, scale);
 #endif
         const std::size_t count = kit2d::countUtf8Codepoints(text);
@@ -273,7 +436,7 @@ namespace kitfs::ui {
     ) const {
         if (!ready || text.empty() || scale <= 0.0f)
             return;
-#if KITFS_UI_HAS_TTF
+#if KITFS_UI_HAS_TTF || defined(__APPLE__)
         if (smooth) { smooth->draw(batch, text, x, y, scale, color, maxWidth, clipY); return; }
 #endif
 

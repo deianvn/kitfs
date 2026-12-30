@@ -89,7 +89,7 @@ namespace kitfs::ui {
     }
 
     void BrowserView::syncScroll() {
-        if (!isPhoneLayout() ||
+        if ((!isPhoneLayout() && !usesSmoothScroll()) ||
             expectedScroll != ctrl.scrollOffset() ||
             (ctrl.focusPane() == FocusPane::FileList && expectedFocus != ctrl.focusedRowIndex()) ||
             expectedRows != ctrl.rows().size() || scrollDirectory != ctrl.currentDirectory() ||
@@ -151,7 +151,7 @@ namespace kitfs::ui {
             handleTouchInput(touch->phase, touch->x, touch->y, viewport, touch->fromMouse);
         } else {
             const auto& mouse = std::get<kit2d::PointerEvent>(event);
-            handlePointerInput(mouse.x, mouse.y, mouse.leftClick, mouse.rightClick, mouse.scrollY, viewport);
+            handlePointerInput(mouse.x, mouse.y, mouse.leftClick, mouse.rightClick, mouse.scrollY, viewport, mouse.scrollDeltaY);
         }
     }
 
@@ -334,16 +334,27 @@ namespace kitfs::ui {
         bool leftClick,
         bool rightClick,
         int scrollY,
-        const kit2d::Viewport* viewport
+        const kit2d::Viewport* viewport,
+        float scrollDeltaY
     ) {
-        if (scrollY != 0 && ctrl.focusPane() == FocusPane::FileList) {
-            scrollRemainder = 0.0f;
-            scrollVelocity = 0.0f;
-            ctrl.handleCommand(scrollY > 0 ? NavCommand::Up : NavCommand::Down);
+        const bool hasWheel = (scrollY != 0) || (std::fabs(scrollDeltaY) > 1e-4f);
+        if (hasWheel && ctrl.focusPane() == FocusPane::FileList) {
+            if (usesSmoothScroll()) {
+                syncScroll();
+                const float rowH = std::max(24.0f, computeLayout(lastBounds).rowH);
+                const float raw = (std::fabs(scrollDeltaY) > 1e-4f) ? scrollDeltaY : static_cast<float>(scrollY);
+                const float deltaPx = -raw * rowH * 0.85f;
+                scrollByPixels(deltaPx * 0.65f, rowH);
+                scrollVelocity = std::clamp(scrollVelocity * 0.55f + deltaPx * 7.5f, -2400.0f, 2400.0f);
+            } else if (scrollY != 0) {
+                scrollRemainder = 0.0f;
+                scrollVelocity = 0.0f;
+                ctrl.handleCommand(scrollY > 0 ? NavCommand::Up : NavCommand::Down);
+            }
         }
 
         const bool motion = !leftClick && !rightClick;
-        if (motion && (scrollY != 0 || !ctrl.hasContextPopup()))
+        if (motion && (hasWheel || !ctrl.hasContextPopup()))
             return;
 
         kit2d::Vec2 pos { x, y };

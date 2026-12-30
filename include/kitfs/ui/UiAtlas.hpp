@@ -47,6 +47,7 @@ namespace kitfs::ui {
         UiAtlas();
         ~UiAtlas();
         bool setFont(std::string path = {}, float pixelScale = 2.0f);
+        void clearFont() noexcept;
         bool usesSmoothFonts() const noexcept;
 
         // Must be called on the graphics thread while a kit2d Window/Graphics context is active.

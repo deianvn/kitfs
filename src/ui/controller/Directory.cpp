@@ -165,7 +165,7 @@ namespace kitfs::ui {
         rowList.clear();
         appendNavigationRows();
         for (const auto& entry : unfilteredEntries) {
-            if (!entry.isDirectory() && !options.filter.matches(entry.name)) continue;
+            if (!entry.isDirectory() && (options.directoriesOnly || !options.filter.matches(entry.name))) continue;
             const bool isHiddenEntry = entry.hidden ||
                 (!entry.name.empty() && entry.name.front() == '.') ||
                 entry.name == "Thumbs.db" ||

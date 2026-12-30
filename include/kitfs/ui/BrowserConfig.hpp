@@ -17,6 +17,7 @@ namespace kitfs::ui {
         Theme theme;
         LayoutMode layout { LayoutMode::Auto };
         BrowserMode mode { BrowserMode::BrowseFiles };
+        Flags flags { Flags::LOOK_MODERN };
         std::string title { "KITFS" };
         std::string addSourceLabel;
         bool desktopMouse { false };

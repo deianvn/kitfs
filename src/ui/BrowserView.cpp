@@ -4,23 +4,47 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 namespace kitfs::ui {
 
     BrowserView::BrowserView(FileSystem& fileSystem, BrowserConfig config)
         : ctrl(fileSystem, std::move(config.content), std::move(config.callbacks)),
-          uiTheme(config.theme), layoutModeValue(config.layout), desktopMouseMode(config.desktopMouse) {
+          uiTheme(config.theme), layoutModeValue(config.layout), flagsValue(config.flags),
+          desktopMouseMode(config.desktopMouse) {
         ctrl.setAutoDiscoveryEnabled(config.autoDiscovery);
         ctrl.setAsyncOperationsEnabled(config.asyncOperations);
         ctrl.setShowHiddenFiles(config.showHiddenFiles);
         ctrl.setMode(config.mode);
         ctrl.setHeaderTitle(std::move(config.title));
         if (!config.addSourceLabel.empty()) ctrl.setAddSourceLabel(std::move(config.addSourceLabel));
+        if (hasFlag(flagsValue, Flags::START_AT_HOME)) {
+            const char* home = std::getenv("HOME");
+#if defined(_WIN32)
+            if (!home || !*home) home = std::getenv("USERPROFILE");
+#endif
+            if (home && *home) {
+                ctrl.openUri(Uri::fromLocalPath(home));
+            }
+        }
+    }
+
+    void BrowserView::setFlags(Flags flags) {
+        flagsValue = flags;
+        if (hasFlag(flagsValue, Flags::LOOK_RETRO)) {
+            atlas.clearFont();
+        } else if (atlas.isReady() && !atlas.usesSmoothFonts()) {
+            (void)atlas.setFont({}, 2.0f);
+        }
     }
 
     void BrowserView::prepare() {
         if (atlas.isReady()) return;
-        if (!atlas.usesSmoothFonts()) (void)atlas.setFont();
+        if (hasFlag(flagsValue, Flags::LOOK_RETRO)) {
+            atlas.clearFont();
+        } else if (!atlas.usesSmoothFonts()) {
+            (void)atlas.setFont({}, 2.0f);
+        }
         atlas.build();
     }
 

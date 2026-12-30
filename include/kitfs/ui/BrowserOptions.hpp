@@ -10,6 +10,32 @@
 
 namespace kitfs::ui {
 
+    enum class Flags : std::uint32_t {
+        NONE          = 0,
+        LOOK_MODERN   = 1u << 0, // High-resolution anti-aliased system/TrueType fonts
+        LOOK_RETRO    = 1u << 1, // Classic pixel-art 5x7 bitmap font look
+        START_AT_HOME = 1u << 2, // Open the current user's home directory on startup
+        SMOOTH_SCROLL = 1u << 3, // Smooth inertial pixel scrolling for mouse wheel & trackpad
+    };
+    constexpr Flags operator|(Flags a, Flags b) noexcept {
+        return static_cast<Flags>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+    }
+    constexpr Flags operator&(Flags a, Flags b) noexcept {
+        return static_cast<Flags>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+    }
+    constexpr Flags operator~(Flags value) noexcept {
+        return static_cast<Flags>(~static_cast<std::uint32_t>(value));
+    }
+    constexpr Flags& operator|=(Flags& a, Flags b) noexcept {
+        return a = a | b;
+    }
+    constexpr Flags& operator&=(Flags& a, Flags b) noexcept {
+        return a = a & b;
+    }
+    constexpr bool hasFlag(Flags flags, Flags bit) noexcept {
+        return (flags & bit) != Flags::NONE;
+    }
+
     enum class Actions : std::uint32_t {
         NONE = 0,
         CLIPBOARD = 1u << 0,
@@ -143,6 +169,15 @@ namespace kitfs::ui {
         Actions actions{ Actions::ALL };
         FileFilter filter;
         std::vector<CustomAction> customActions;
+        bool directoriesOnly{ false }; // When true, only folders are listed (folder-only picker mode).
+
+        static BrowserOptions foldersOnly(Actions actions = Actions::CREATE_FOLDER | Actions::FAVOURITES) {
+            BrowserOptions opts;
+            opts.actions = actions;
+            opts.filter = FileFilter(Filter::NONE);
+            opts.directoriesOnly = true;
+            return opts;
+        }
     };
 
 } // namespace kitfs::ui

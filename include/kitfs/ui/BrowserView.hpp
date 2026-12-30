@@ -36,6 +36,10 @@ namespace kitfs::ui {
         LayoutMode layoutMode() const noexcept { return layoutModeValue; }
         bool isPhoneLayout() const noexcept;
 
+        // Visual style flags (Flags::LOOK_MODERN for high-res fonts, Flags::LOOK_RETRO for pixel font)
+        void setFlags(Flags flags);
+        Flags flags() const noexcept { return flagsValue; }
+
         // Use a right-click popup in either layout, reserving long-press for real touch.
         void setDesktopMouseMode(bool enabled) noexcept { desktopMouseMode = enabled; }
 
@@ -90,7 +94,8 @@ namespace kitfs::ui {
             bool leftClick,
             bool rightClick,
             int scrollY,
-            const kit2d::Viewport* viewport = nullptr
+            const kit2d::Viewport* viewport = nullptr,
+            float scrollDeltaY = 0.0f
         );
 
         struct RepeatState {
@@ -118,7 +123,8 @@ namespace kitfs::ui {
 
         void syncScroll();
         void scrollByPixels(float pixels, float rowHeight);
-        float fractionalScroll() const noexcept { return isPhoneLayout() ? scrollRemainder : 0.0f; }
+        bool usesSmoothScroll() const noexcept { return hasFlag(flagsValue, Flags::SMOOTH_SCROLL); }
+        float fractionalScroll() const noexcept { return (isPhoneLayout() || usesSmoothScroll()) ? scrollRemainder : 0.0f; }
 
         float fontScale(float preferred) const noexcept { return uiTheme.textScale > 0.0f ? uiTheme.textScale : preferred; }
         ComputedLayout computeLayout(const kit2d::Rect& bounds) const;
@@ -161,6 +167,7 @@ namespace kitfs::ui {
         UiAtlas atlas;
 
         LayoutMode layoutModeValue { LayoutMode::Auto };
+        Flags flagsValue { Flags::LOOK_MODERN };
         bool desktopMouseMode { false };
         bool seenTouchInput { false };
         float longPressSeconds { 0.45f };
